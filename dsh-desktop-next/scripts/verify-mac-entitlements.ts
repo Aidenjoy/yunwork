@@ -1,6 +1,6 @@
 /** Inspect the actual signatures, not merely the builder's entitlement input. */
 import { execFileSync } from 'node:child_process'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 
 export const NEXT_MAC_REQUIRED_ENTITLEMENTS = [
   'com.apple.security.cs.allow-jit',
@@ -25,7 +25,7 @@ const readEntitlements: ReadEntitlements = (path, arch) => {
 export function verifyNextMacEntitlements(appPath: string, read: ReadEntitlements = readEntitlements,
   slices: readonly string[] = ['arm64', 'x86_64']): void {
   const targets = [appPath, ...['', ' (Renderer)', ' (GPU)', ' (Plugin)']
-    .map(suffix => join(appPath, 'Contents', 'Frameworks', `DSH NEXT Helper${suffix}.app`))]
+    .map(suffix => join(appPath, 'Contents', 'Frameworks', `${basename(appPath, '.app')} Helper${suffix}.app`))]
   for (const target of targets) {
     for (const arch of slices) {
       const entitlements = read(target, arch)
