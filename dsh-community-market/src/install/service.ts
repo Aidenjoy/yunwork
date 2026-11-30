@@ -14,6 +14,11 @@ import type {
   UpdateBundleOptions,
 } from '@deepseek-ai/dsh-plugin-manager'
 import { prerelease, valid } from 'semver'
+import { probeYunworkMarketContract } from '../yunwork-contract.js'
+import {
+  validateTarballUrl,
+  verifyTarballIntegrity,
+} from './tarball.js'
 import type {
   MarketCatalogMetadata,
   MarketInstallableResponse,
@@ -176,6 +181,10 @@ interface InstallCandidate {
   readonly displayName: string
   readonly packageName?: string
   readonly source?: NormalizedGitHubInstallSource
+  readonly tarballUrl?: string
+  readonly integrity?: string
+  readonly sha256?: string
+  readonly catalogVersion?: string
   readonly savedAt: number
 }
 
@@ -227,6 +236,10 @@ export interface MarketPackageVerification extends MarketNpmPackageVerification 
 export interface MarketInstallCandidateInput {
   readonly packageName?: string
   readonly source?: NormalizedGitHubInstallSource
+  readonly tarballUrl?: string
+  readonly integrity?: string
+  readonly sha256?: string
+  readonly catalogVersion?: string
 }
 
 export interface MarketPackageVerifier {
@@ -344,6 +357,28 @@ export function createMarketPackageVerifier(
             'verification-failed',
             cause instanceof Error ? cause.message : 'The GitHub package could not be verified.',
           )
+        }
+      }
+      if (candidate.tarballUrl !== undefined) {
+        if (candidate.integrity !== undefined || candidate.sha256 !== undefined) {
+          try {
+            await verifyTarballIntegrity(
+              candidate.tarballUrl,
+              { integrity: candidate.integrity, sha256: candidate.sha256 },
+              fetch,
+              signal,
+            )
+          } catch (cause) {
+            signal.throwIfAborted()
+            throw new MarketInstallError(
+              'verification-failed',
+              cause instanceof Error ? cause.message : 'The tarball package integrity check failed.',
+            )
+          }
+        }
+        return {
+          ...(candidate.packageName === undefined ? {} : { packageName: candidate.packageName }),
+          version: candidate.catalogVersion ?? '0.0.0',
         }
       }
       if (candidate.packageName === undefined) {
@@ -537,6 +572,15 @@ export class MarketInstallService {
       const packageName = source === undefined && item.package?.registry === 'npm' && safePackageName(item.package.name)
         ? item.package.name
         : undefined
+      let tarballUrl: string | undefined
+      if (packageName !== undefined && item.package?.tarballUrl !== undefined) {
+        try {
+          const contract = probeYunworkMarketContract()
+          tarballUrl = validateTarballUrl(item.package.tarballUrl, { insecureOrigin: contract.insecureOrigin })
+        } catch {
+          continue
+        }
+      }
       if (
         item.provenance.sourceRecordId !== snapshot.source.sourceRecordId
         || item.provenance.providerId !== snapshot.source.providerId
@@ -554,6 +598,10 @@ export class MarketInstallService {
         displayName: item.displayName,
         ...(packageName === undefined ? {} : { packageName }),
         ...(source === undefined ? {} : { source }),
+        ...(tarballUrl === undefined ? {} : { tarballUrl }),
+        ...(item.package?.integrity === undefined ? {} : { integrity: item.package.integrity }),
+        ...(item.package?.sha256 === undefined ? {} : { sha256: item.package.sha256 }),
+        ...(item.latestVersion === undefined ? {} : { catalogVersion: item.latestVersion }),
         savedAt: this.now(),
       }
       this.candidates.set(key, candidate)
@@ -687,9 +735,11 @@ export class MarketInstallService {
         throw new MarketInstallError('not-available', 'The catalog source changed before installation.')
       }
       operationSignal.throwIfAborted()
-      const target = candidate.source === undefined
-        ? `${packageName}@${verification.version}`
-        : githubPackageTarget(candidate.source)
+      const target = candidate.tarballUrl !== undefined
+        ? candidate.tarballUrl
+        : candidate.source === undefined
+          ? `${packageName}@${verification.version}`
+          : githubPackageTarget(candidate.source)
       // The official manager validates the bundle, restores the profile files on
       // failure, selects the bundle, and applies it live where HMR is mounted. A
       // bundle it installed and selected but judged before its rows activated is

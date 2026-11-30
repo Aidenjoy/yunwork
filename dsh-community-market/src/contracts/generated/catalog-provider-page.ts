@@ -69,6 +69,9 @@ export interface InstallSource {
 export interface Package {
   registry: 'npm'
   name: string
+  tarballUrl?: string
+  integrity?: string
+  sha256?: string
 }
 export interface Publisher {
   name: PlainText
