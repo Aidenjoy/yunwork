@@ -68,7 +68,11 @@ export function yunworkRoute (models: readonly TextModel[], apiBaseUrl: string, 
     // The listing says nothing about window or output cap, nor which inputs a model accepts: it lists `id`, `name` and
     // a `type` that only echoes the `?type=text` filter. Declaring any of them would state a limit or a capability the
     // server never did, so all three stay absent and the provider library's own defaults apply.
-    models: models.map(model => ({ id: model.id, name: model.name === '' ? model.id : model.name })),
+    models: models.map(model => ({
+      id: model.id,
+      name: model.name === '' ? model.id : model.name,
+      ...(model.input === undefined ? {} : { input: model.input }),
+    })),
   }
 }
 

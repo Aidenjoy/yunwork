@@ -46,20 +46,21 @@ describe('loadRuntimeConfig', () => {
   })
 
   it('rejects a runtime file from another generation and says how to regenerate it', () => {
-    expect(() => parseRuntimeFile({ version: 2 }, '/tmp/runtime.json')).toThrow(/runtime version 2/u)
-    expect(() => parseRuntimeFile({ version: 1 }, '/tmp/runtime.json')).toThrow(/not a valid runtime file/u)
+    expect(() => parseRuntimeFile({ version: 3 }, '/tmp/runtime.json')).toThrow(/runtime version 3/u)
+    expect(() => parseRuntimeFile({ apiBaseUrl: 'http://127.0.0.1:3000' }, '/tmp/runtime.json')).toThrow(/not a valid runtime file/u)
   })
 
-  it('accepts exactly the sixteen contract keys and refuses a seventeenth', () => {
+  it('accepts full v2 contract keys and ignores additional fields from other modules', () => {
     const contract = {
-      version: 1, productName: 'p', shortName: 's', tagline: 't', appId: 'com.yundashi.agent', dataDirName: '.yundashi',
+      version: 2, productName: 'p', shortName: 's', tagline: 't', appId: 'com.yundashi.agent', dataDirName: '.yundashi',
       defaultLocale: 'zh-CN', brandColor: '#fff', backgroundColor: '#fff', themeColor: '#fff', artifactPrefix: 'a',
-      apiBaseUrl: 'https://x.test', authBaseUrl: 'https://x.test', insecure: false, updateFeedUrl: null, env: 'dev',
+      apiBaseUrl: 'https://x.test', authBaseUrl: 'https://x.test', insecure: false, updateFeedUrl: null,
+      anywhereRuntimeType: 'yunwork', anywhereServerUrl: 'https://agent.yundashi.com', anywhereWebUrl: 'https://agent.yundashi.com',
+      env: 'dev',
     }
-    expect(Object.keys(contract)).toHaveLength(16)
+    expect(Object.keys(contract)).toHaveLength(19)
     expect(parseRuntimeFile(contract, '/tmp/runtime.json').tagline).toBe('t')
-    // `profileKey` is pinned on the Host side and never published to the plugin.
-    expect(() => parseRuntimeFile({ ...contract, profileKey: 'yundashi' }, '/tmp/runtime.json')).toThrow(/not a valid runtime file/u)
+    expect(parseRuntimeFile({ ...contract, marketSourceUrl: 'https://market.example.com' }, '/tmp/runtime.json').apiBaseUrl).toBe('https://x.test')
   })
 })
 
@@ -97,7 +98,7 @@ describe('diagnostics', () => {
       settings: { describe: () => [{ ns: 'llm-pi-ai', revision: 4, user: { providers: { [ROUTE_ID]: { apiKeyEnv: YUNWORK_API_KEY_REF } } } }] } as never,
       environment: {},
     })
-    expect(report.contract).toMatchObject({ source: null, present: false, version: null, expectedVersion: 1, incompatible: false })
+    expect(report.contract).toMatchObject({ source: null, present: false, version: null, expectedVersion: 2, incompatible: false })
     expect(report.profile).toEqual({ dir: '/data/profiles/yundashi', name: 'yundashi', patchPath: '/p', home: '/data' })
     expect(report.credential).toEqual({ key: 'yunwork/grant', present: true, kind: 'grant', writable: true })
     expect(report.models).toEqual({ revision: 4, hasYunworkProvider: true, route: ROUTE_ID })
@@ -113,7 +114,7 @@ describe('diagnostics', () => {
       settings: { describe: () => [] } as never,
       environment: { [RUNTIME_VARIABLE]: file },
     })
-    expect(report.contract).toMatchObject({ version: 3, expectedVersion: 1, incompatible: true, env: 'dev' })
+    expect(report.contract).toMatchObject({ version: 3, expectedVersion: 2, incompatible: true, env: 'dev' })
     expect(report.profile).toEqual({ dir: null, name: null, patchPath: null, home: null })
     expect(report.credential.present).toBe(false)
     expect(report.models).toEqual({ revision: null, hasYunworkProvider: false, route: ROUTE_ID })
@@ -190,7 +191,7 @@ describe('yunworkRoute', () => {
 describe('where the runtime contract is found', () => {
   /** A complete contract, so a probe that succeeds also resolves. */
   const CONTRACT = {
-    version: 1, productName: '云大师 Agent', shortName: '云大师', tagline: 't', appId: 'com.yundashi.agent',
+    version: 2, productName: '云大师 Agent', shortName: '云大师', tagline: 't', appId: 'com.yundashi.agent',
     dataDirName: '.yundashi', defaultLocale: 'zh-CN', brandColor: '#fff', backgroundColor: '#fff', themeColor: '#fff',
     artifactPrefix: 'a', apiBaseUrl: 'https://token.yundashi.com', authBaseUrl: 'https://token.yundashi.com',
     insecure: false, updateFeedUrl: null, env: 'prod',

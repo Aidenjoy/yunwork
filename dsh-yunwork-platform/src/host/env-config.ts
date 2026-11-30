@@ -23,7 +23,7 @@ import { dirname, join } from 'node:path'
 import { z } from 'zod'
 
 /** The runtime contract's generation; `prepare-brand.mjs` writes it and bumps it only for a breaking change. */
-export const RUNTIME_VERSION = 1
+export const RUNTIME_VERSION = 2
 
 /** Names the generated runtime file for this process. */
 export const RUNTIME_VARIABLE = 'YUNWORK_RUNTIME'
@@ -71,7 +71,7 @@ export function resolveRuntimePath (
 
 /** The sixteen fields both sides agree on. */
 export interface YunworkConfig {
-  readonly version: 1
+  readonly version: 2
   readonly productName: string
   readonly shortName: string
   readonly tagline: string
@@ -140,9 +140,9 @@ const runtimeFileSchema = z.object({
   insecure: z.boolean(),
   updateFeedUrl: z.string().nullable(),
   env: z.string().min(1),
-  // The contract is exactly these sixteen keys: `yunwork-shell` pins `profileKey` on the Host side and never publishes
-  // it here, so a file carrying it was not produced by this generation and is worth refusing rather than ignoring.
-}).strict()
+  // Strictly validate only the required fields consumed by this plugin; strip/allow extra shared contract fields
+  // (e.g. `anywhere*`, update feed, market source) added by other modules in the v2 runtime contract.
+})
 
 /** Options a caller may pin instead of reading them from anywhere. */
 export interface DeploymentOverrides {

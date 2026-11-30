@@ -254,6 +254,7 @@ export interface TextModel {
   readonly name: string
   /** utoken's own classification; absent on releases that do not send it. */
   readonly type?: string
+  readonly input?: readonly ('text' | 'image')[]
 }
 
 /** `GET /v1/modelsinfo?type=text`. */
@@ -262,6 +263,8 @@ const modelListing = z.object({
     id: z.string().min(1),
     name: z.string().nullish(),
     type: z.string().nullish(),
+    input: z.array(z.string()).nullish(),
+    input_modalities: z.array(z.string()).nullish(),
   })),
 })
 
@@ -439,7 +442,17 @@ export async function fetchTextModels (options: { apiBaseUrl: string; apiKey: st
     headers: { accept: 'application/json', authorization: `Bearer ${options.apiKey}` },
   }, { signal: options.signal, maxBytes: USAGE_MAX_BYTES })
   const parsed = checked(modelListing, body, 'model list')
-  return parsed.data.flatMap(item => item.id.trim() === ''
-    ? []
-    : [{ id: item.id, name: item.name ?? item.id, ...(item.type === null || item.type === undefined ? {} : { type: item.type }) }])
+  return parsed.data.flatMap(item => {
+    if (item.id.trim() === '') return []
+    const rawModalities = item.input ?? item.input_modalities
+    const input = rawModalities
+      ? [...new Set(rawModalities.filter((m): m is 'text' | 'image' => m === 'text' || m === 'image'))]
+      : undefined
+    return [{
+      id: item.id,
+      name: item.name ?? item.id,
+      ...(item.type === null || item.type === undefined ? {} : { type: item.type }),
+      ...(input && input.length > 0 ? { input } : {}),
+    }]
+  })
 }
