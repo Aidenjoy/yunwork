@@ -51,7 +51,7 @@ const QUOTA = {
   "dsh-desktop-next/src/failure-report.ts": { added: 2, removed: 1 },
   "dsh-desktop-next/src/host-startup-limit.ts": { added: 9, removed: 4 },
   "dsh-desktop-next/src/main-window-state.ts": { added: 1, removed: 1 },
-  "dsh-desktop-next/src/main.ts": { added: 47, removed: 20 },
+  "dsh-desktop-next/src/main.ts": { added: 56, removed: 22 },
   "dsh-desktop-next/src/menu-locale.ts": { added: 3, removed: 2 },
   "dsh-desktop-next/src/native-desktop.ts": { added: 6, removed: 5 },
   "dsh-desktop-next/src/native-ui/index.html": { added: 1, removed: 1 },

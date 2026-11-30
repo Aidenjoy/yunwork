@@ -619,7 +619,13 @@ function openControls(page: 'general' | 'profiles' | 'create-profile' | 'tools' 
   void shellWindow.loadURL(url).catch(error => runtime.diagnostics.append(String(error), 'error'))
 }
 function openMain(): void {
-  if (quitting || confirmingDataDirectory) return
+  if (quitting) {
+    if (!installingUpdate && relaunch === undefined) {
+      relaunch = relaunchArguments(process.argv.slice(1), false, false)
+    }
+    return
+  }
+  if (confirmingDataDirectory) return
   if (runtime.recoveryMode || runtime.state().phase === 'error') { openControls('recovery'); return }
   if (onboarding) { openControls('onboarding'); return }
   if (mainWindow && !mainWindow.isDestroyed()) { show(mainWindow); return }
@@ -1713,8 +1719,9 @@ app.on('before-quit', event => {
       }
     }
     runtime.diagnostics.end(clean)
-    if (!clean) { app.exit(1); return }
     if (relaunch) relaunchApp(app, relaunch)
+    app.releaseSingleInstanceLock()
+    if (!clean) { app.exit(1); return }
     app.quit()
   }
   // Capture the main window while it is still visible: hidden windows keep their last state.
