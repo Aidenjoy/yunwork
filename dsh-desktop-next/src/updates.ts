@@ -100,7 +100,7 @@ export class NextUpdates {
       if (['idle', 'current', 'error'].includes(this.state.phase)) void this.check(true)
       this.timer = setTimeout(poll, 6 * 60 * 60_000); this.timer.unref()
     }
-    this.timer = setTimeout(poll, 30_000); this.timer.unref()
+    this.timer = setTimeout(poll, 8_000); this.timer.unref()
   }
   private run(task: (signal: AbortSignal) => Promise<void>): Promise<void> {
     if (this.disposed) return Promise.resolve()
@@ -149,11 +149,16 @@ export class NextUpdates {
   }
   check(background = false): Promise<void> {
     if (this.options.disabled === true || this.state.phase === 'ready' || this.state.phase === 'installing') return Promise.resolve()
+    const previousPhase = this.state.phase === 'checking' ? 'idle' : this.state.phase
     return this.run(async signal => {
-      this.set({ phase: 'checking' })
+      if (!background) this.set({ phase: 'checking' })
       try {
         this.result = await this.query(signal) ?? undefined
-        if (!this.result) { this.set({ phase: 'error', error: 'service', version: undefined, notes: undefined, downloadUrl: undefined }); return }
+        if (!this.result) {
+          if (background) { this.options.log(new Error('update check returned no result')); this.set({ phase: previousPhase }) }
+          else this.set({ phase: 'error', error: 'service', version: undefined, notes: undefined, downloadUrl: undefined })
+          return
+        }
         this.set({
           phase: this.result.status === 'update-available' ? 'available' : 'current',
           version: this.result.latestVersion,
@@ -168,7 +173,11 @@ export class NextUpdates {
             this.recordNotifiedVersion(this.result.latestVersion)
           }
         }
-      } catch (error) { this.options.log(error); this.set({ phase: 'error', error: 'service' }) }
+      } catch (error) {
+        this.options.log(error)
+        if (background) this.set({ phase: previousPhase })
+        else this.set({ phase: 'error', error: 'service' })
+      }
     })
   }
   download(): Promise<void> {

@@ -63,9 +63,9 @@ const QUOTA = {
   "dsh-desktop-next/src/sandbox-launch.ts": { added: 19, removed: 18 },
   "dsh-desktop-next/src/update-installer.ts": { added: 10, removed: 7 },
   "dsh-desktop-next/src/update-state.ts": { added: 6, removed: 0 },
-  "dsh-desktop-next/src/updates.ts": { added: 64, removed: 13 },
+  "dsh-desktop-next/src/updates.ts": { added: 76, removed: 16 },
   "dsh-desktop-next/src/yunwork-updates.ts": { added: 249, removed: 0 },
-  "dsh-desktop-next/tests/yunwork-updates.spec.ts": { added: 244, removed: 0 },
+  "dsh-desktop-next/tests/yunwork-updates.spec.ts": { added: 313, removed: 0 },
   "yarn.lock": { added: 33, removed: 1 },
 }
 

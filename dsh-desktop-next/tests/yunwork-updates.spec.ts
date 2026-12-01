@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { NextUpdates } from '../src/updates.ts'
 import { checkYunworkUpdate, downloadYunworkUpdate, normalizeYunworkVersion, sameYunworkVersion, yunworkReleaseType, yunworkUpdateFilename } from '../src/yunwork-updates.ts'
 
@@ -238,6 +238,75 @@ describe('yunwork-updates', () => {
       assert.equal(updates2.snapshot().notes, undefined)
       assert.equal(updates2.snapshot().downloadUrl, undefined)
     } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('NextUpdates.check(true) keeps previous phase on network failure without entering error', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'yunwork-updates-silent-'))
+    const logs: unknown[] = []
+    const available = vi.fn()
+    try {
+      const updates = new NextUpdates({
+        version: '2.0.25',
+        platform: 'win32',
+        packaged: true,
+        userData: dir,
+        downloads: dir,
+        arch: 'x64',
+        feedUrl: 'https://agent.yundashi.com/api/v2/releases/latest',
+        request: async () => { throw new Error('network down') },
+        artifactRequest: async (url) => ({ response: new Response('', { status: 200 }), finalUrl: url }),
+        changed: () => {},
+        available,
+        log: (err) => { logs.push(err) },
+        prepare: async () => {},
+        install: async () => {},
+      })
+      await updates.check(true)
+      assert.equal(updates.snapshot().phase, 'idle')
+      assert.equal(updates.snapshot().error, undefined)
+      assert.equal(logs.length, 1)
+      expect(available).not.toHaveBeenCalled()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('NextUpdates.start() schedules silent check at 8s and dispose() clears timer', async () => {
+    vi.useFakeTimers()
+    const dir = await mkdtemp(join(tmpdir(), 'yunwork-updates-timer-'))
+    const available = vi.fn()
+    try {
+      const updates = new NextUpdates({
+        version: '2.0.25',
+        platform: 'win32',
+        packaged: true,
+        userData: dir,
+        downloads: dir,
+        arch: 'x64',
+        feedUrl: 'https://agent.yundashi.com/api/v2/releases/latest',
+        request: async () => new Response(JSON.stringify({
+          items: [{ version: '2.0.26', downloadUrl: 'https://cdn.example.com/yundashi-Setup.exe', type: 'desktop-windows' }],
+        }), { status: 200 }),
+        artifactRequest: async (url) => ({ response: new Response('', { status: 200 }), finalUrl: url }),
+        changed: () => {},
+        available,
+        log: () => {},
+        prepare: async () => {},
+        install: async () => {},
+      })
+      updates.start()
+      await vi.advanceTimersByTimeAsync(8_000)
+      vi.useRealTimers()
+      await vi.waitFor(() => {
+        assert.equal(updates.snapshot().phase, 'available')
+      })
+      assert.equal(updates.snapshot().version, '2.0.26')
+      expect(available).toHaveBeenCalledWith('2.0.26')
+      await updates.dispose()
+    } finally {
+      vi.useRealTimers()
       await rm(dir, { recursive: true, force: true })
     }
   })

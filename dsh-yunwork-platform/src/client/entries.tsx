@@ -16,6 +16,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import { isSignInInFlight, latestOnly, sharedOnce, YUNWORK_ROUTES, type YunworkBalanceView, type YunworkProblem, type YunworkReply, type YunworkState } from '../shared.ts'
 import { BrandFrame, BrandMark, BrandName, HeroMark } from './Brand.tsx'
 import { LogoutIcon } from './LogoutIcon.tsx'
+import { useDesktopUpdateNotice } from './update-notice.tsx'
 import { callHost, formatCurrency, formatPointsDisplay, notifyYunworkSync, subscribeYunworkSync, YunworkAccountSection } from './section.tsx'
 
 /** The account page's main-column panel and its sidebar row resolve to this id. */
@@ -46,6 +47,7 @@ function YunworkSettingsLauncher ({ wide, settingsShortcut, openSettings, t }: P
   const [refreshing, setRefreshing] = useState(false)
   const [copied, setCopied] = useState(false)
   const triggerRef = useRef<HTMLButtonElement | null>(null)
+  const updateNotice = useDesktopUpdateNotice()
   // The menu, the settings page and a focus event all read the balance; sharing one request keeps the account from
   // being read several times for one figure, and the ticket stops a late answer from replacing a newer one.
   const balanceLoader = useRef(sharedOnce<YunworkReply<YunworkBalanceView>>())
@@ -237,84 +239,129 @@ function YunworkSettingsLauncher ({ wide, settingsShortcut, openSettings, t }: P
         <IconEllipsisOutlineMedium size={14} />
       )}
       {wide ? <span className="yw-label">{label}</span> : null}
+      {updateNotice.hasUpdate ? <span className="yw-updateDot" aria-hidden="true" /> : null}
     </button>
   )
 
+  const updateToast = updateNotice.shouldShowToast && updateNotice.latestVersion !== undefined ? (
+    <div className="yw-updateToast" role="status" aria-live="polite">
+      <span>发现新版本 v{updateNotice.latestVersion}</span>
+      <span className="yw-updateToastActions">
+        <button type="button" className="yw-updateToastBtn" onClick={() => { updateNotice.triggerUpdate() }}>
+          {updateNotice.phase === 'ready' ? '安装并重启' : '立即更新'}
+        </button>
+        <button type="button" className="yw-updateToastClose" aria-label="关闭更新提示" onClick={() => { updateNotice.dismissToast() }}>
+          ×
+        </button>
+      </span>
+    </div>
+  ) : null
+
   if (account !== undefined) {
     return (
+      <>
+        <Menu
+          open={openMenu}
+          side="top"
+          portal
+          autoFocus
+          className="yw-anchor"
+          listClassName="yw-signedInMenu"
+          anchor={anchor}
+          onClose={() => { setOpenMenu(false) }}
+        >
+          {header}
+          <div className="yw-menuDivider" />
+          <div className="yw-menuList">
+            <button
+              type="button"
+              role="menuitem"
+              className="yw-menuItem"
+              onClick={() => { setOpenMenu(false); triggerRef.current?.focus(); openSettings() }}
+            >
+              <span className="yw-menuItemLeading">
+                <IconSettingsOutlineMedium size={16} />
+                <span>设置</span>
+              </span>
+              {settingsShortcut !== undefined ? <ShortcutKeys keys={settingsShortcut.keys} /> : null}
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="yw-menuItem"
+              onClick={() => { setOpenMenu(false); updateNotice.checkForUpdates() }}
+            >
+              <span className="yw-menuItemLeading">
+                <IconRefreshOutlineRegular size={16} />
+                <span>检查更新</span>
+              </span>
+              {updateNotice.hasUpdate && updateNotice.latestVersion !== undefined ? (
+                <span className="yw-updateBadge">有新版本 v{updateNotice.latestVersion}</span>
+              ) : null}
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="yw-menuItem"
+              disabled={busy}
+              onClick={() => { setOpenMenu(false); void act(YUNWORK_ROUTES.signOut) }}
+            >
+              <span className="yw-menuItemLeading">
+                <LogoutIcon />
+                <span>{t('signOut')}</span>
+              </span>
+            </button>
+          </div>
+        </Menu>
+        {updateToast}
+      </>
+    )
+  }
+
+  return (
+    <>
       <Menu
         open={openMenu}
         side="top"
         portal
         autoFocus
         className="yw-anchor"
-        listClassName="yw-signedInMenu"
+        listClassName="yw-signedOutMenu"
         anchor={anchor}
+        items={[
+          {
+            id: 'settings',
+            label: '设置',
+            icon: <IconSettingsOutlineMedium size={16} />,
+            ...(settingsShortcut === undefined ? {} : { shortcut: settingsShortcut }),
+          },
+          {
+            id: 'check-updates',
+            label: updateNotice.hasUpdate && updateNotice.latestVersion !== undefined
+              ? `检查更新 · 有新版本 v${updateNotice.latestVersion}`
+              : '检查更新',
+            icon: <IconRefreshOutlineRegular size={16} />,
+          },
+          { id: 'signin', label: t('signIn'), icon: <IconUserOutlineMedium size={16} />, disabled: busy },
+        ]}
         onClose={() => { setOpenMenu(false) }}
+        onSelect={(id) => {
+          if (id === 'settings') {
+            setOpenMenu(false)
+            triggerRef.current?.focus()
+            openSettings()
+          } else if (id === 'check-updates') {
+            setOpenMenu(false)
+            updateNotice.checkForUpdates()
+          } else if (id === 'signin') {
+            void act(YUNWORK_ROUTES.signIn)
+          }
+        }}
       >
         {header}
-        <div className="yw-menuDivider" />
-        <div className="yw-menuList">
-          <button
-            type="button"
-            role="menuitem"
-            className="yw-menuItem"
-            onClick={() => { setOpenMenu(false); triggerRef.current?.focus(); openSettings() }}
-          >
-            <span className="yw-menuItemLeading">
-              <IconSettingsOutlineMedium size={16} />
-              <span>设置</span>
-            </span>
-            {settingsShortcut !== undefined ? <ShortcutKeys keys={settingsShortcut.keys} /> : null}
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            className="yw-menuItem"
-            disabled={busy}
-            onClick={() => { setOpenMenu(false); void act(YUNWORK_ROUTES.signOut) }}
-          >
-            <span className="yw-menuItemLeading">
-              <LogoutIcon />
-              <span>{t('signOut')}</span>
-            </span>
-          </button>
-        </div>
       </Menu>
-    )
-  }
-
-  return (
-    <Menu
-      open={openMenu}
-      side="top"
-      portal
-      autoFocus
-      className="yw-anchor"
-      listClassName="yw-signedOutMenu"
-      anchor={anchor}
-      items={[
-        {
-          id: 'settings',
-          label: '设置',
-          icon: <IconSettingsOutlineMedium size={16} />,
-          ...(settingsShortcut === undefined ? {} : { shortcut: settingsShortcut }),
-        },
-        { id: 'signin', label: t('signIn'), icon: <IconUserOutlineMedium size={16} />, disabled: busy },
-      ]}
-      onClose={() => { setOpenMenu(false) }}
-      onSelect={(id) => {
-        if (id === 'settings') {
-          setOpenMenu(false)
-          triggerRef.current?.focus()
-          openSettings()
-        } else if (id === 'signin') {
-          void act(YUNWORK_ROUTES.signIn)
-        }
-      }}
-    >
-      {header}
-    </Menu>
+      {updateToast}
+    </>
   )
 }
 

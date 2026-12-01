@@ -272,7 +272,15 @@ export function installYunworkStyles (ctx: Context): void {
       style.id = STYLE_ID
       document.head.appendChild(style)
     }
-    style.textContent = CSS_TEXT
+    style.textContent = CSS_TEXT + `
+.yw-trigger { position: relative; }
+.yw-updateDot { position: absolute; top: 6px; right: 6px; width: 7px; height: 7px; border-radius: 50%; background: #e5484d; pointer-events: none; }
+.yw-updateBadge { font-size: 11px; line-height: 16px; padding: 1px 6px; border-radius: 999px; background: rgba(229, 72, 77, 0.12); color: #e5484d; font-weight: 500; white-space: nowrap; }
+.yw-updateToast { position: fixed; right: 16px; bottom: 16px; z-index: 1000; display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: var(--dsw-radius-md, 10px); border: 0.5px solid var(--dsw-alias-border-l3, rgba(0, 0, 0, 0.14)); background: var(--dsw-alias-bg-elevated, #fff); color: var(--dsw-alias-label-primary, #111); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14); font-size: 13px; }
+.yw-updateToastActions { display: inline-flex; align-items: center; gap: 6px; }
+.yw-updateToastBtn { border: 0; border-radius: 6px; padding: 4px 10px; font-size: 12px; font-weight: 500; cursor: pointer; background: var(--dsw-alias-button-primary-fill, #111); color: var(--dsw-alias-label-primary-foreground, #fff); }
+.yw-updateToastClose { border: 0; background: transparent; color: var(--dsw-alias-label-tertiary, #666); cursor: pointer; padding: 2px 6px; font-size: 14px; line-height: 1; }
+`
     return () => {
       style?.remove()
     }
