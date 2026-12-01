@@ -4,13 +4,13 @@
  * Uses `@deepseek-ai/dsh-client-ui-primitives` components (`Button`, icons) and `--dsw-*` CSS variables;
  * no bare HTML `<button>` elements.
  */
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   Button, IconRefreshOutlineRegular, IconRightUpOutlineRegular, IconUserOutlineMedium,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import {
-  isSignInInFlight, YUNWORK_ROUTES, type YunworkBalanceView, type YunworkConversationMessage,
+  isSignInInFlight, latestOnly, sharedOnce, YUNWORK_ROUTES, type YunworkBalanceView, type YunworkConversationMessage,
   type YunworkConversationsPage, type YunworkConversationSummary, type YunworkProblem,
   type YunworkProblemCode, type YunworkReply, type YunworkState, type YunworkUsageLogItem,
   type YunworkUsageLogsPage,
@@ -171,6 +171,10 @@ export function YunworkAccountSection ({ t }: PropsLocale<'yunwork'>) {
   const [state, setState] = useState<YunworkState | undefined>(undefined)
   const [balance, setBalance] = useState<YunworkBalanceView | undefined>(undefined)
   const [balanceError, setBalanceError] = useState<YunworkProblem | undefined>(undefined)
+  // The sidebar menu and this page read the same figure; one shared request keeps them from reading the account twice,
+  // and the ticket keeps a late answer from replacing a newer one.
+  const balanceLoader = useRef(sharedOnce<YunworkReply<YunworkBalanceView>>())
+  const balanceOrder = useRef(latestOnly())
   const [logsPage, setLogsPage] = useState(1)
   const [logsNonce, setLogsNonce] = useState(0)
   const [logs, setLogs] = useState<YunworkUsageLogsPage | undefined>(undefined)
@@ -200,7 +204,10 @@ export function YunworkAccountSection ({ t }: PropsLocale<'yunwork'>) {
   }, [apply])
 
   const loadBalance = useCallback(async () => {
-    const reply = await callHost<YunworkBalanceView>(YUNWORK_ROUTES.balance)
+    const ticket = balanceOrder.current.begin()
+    const reply = await balanceLoader.current(() => callHost<YunworkBalanceView>(YUNWORK_ROUTES.balance))
+    // Replaced, never added to: the figure is whatever the account says now. Only the newest answer is shown.
+    if (!balanceOrder.current.isLatest(ticket)) return
     if (reply.result !== undefined) {
       setBalance(reply.result)
       setBalanceError(undefined)

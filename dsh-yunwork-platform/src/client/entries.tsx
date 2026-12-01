@@ -13,7 +13,7 @@ import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
-import { isSignInInFlight, YUNWORK_ROUTES, type YunworkBalanceView, type YunworkProblem, type YunworkReply, type YunworkState } from '../shared.ts'
+import { isSignInInFlight, latestOnly, sharedOnce, YUNWORK_ROUTES, type YunworkBalanceView, type YunworkProblem, type YunworkReply, type YunworkState } from '../shared.ts'
 import { BrandFrame, BrandMark, BrandName, HeroMark } from './Brand.tsx'
 import { LogoutIcon } from './LogoutIcon.tsx'
 import { callHost, formatCurrency, formatPointsDisplay, notifyYunworkSync, subscribeYunworkSync, YunworkAccountSection } from './section.tsx'
@@ -46,6 +46,10 @@ function YunworkSettingsLauncher ({ wide, settingsShortcut, openSettings, t }: P
   const [refreshing, setRefreshing] = useState(false)
   const [copied, setCopied] = useState(false)
   const triggerRef = useRef<HTMLButtonElement | null>(null)
+  // The menu, the settings page and a focus event all read the balance; sharing one request keeps the account from
+  // being read several times for one figure, and the ticket stops a late answer from replacing a newer one.
+  const balanceLoader = useRef(sharedOnce<YunworkReply<YunworkBalanceView>>())
+  const balanceOrder = useRef(latestOnly())
 
   const apply = useCallback((reply: YunworkReply) => {
     if (reply.state !== undefined) setState(reply.state)
@@ -57,12 +61,15 @@ function YunworkSettingsLauncher ({ wide, settingsShortcut, openSettings, t }: P
   }, [apply])
 
   const loadBalance = useCallback(async () => {
+    const ticket = balanceOrder.current.begin()
     setRefreshing(true)
     try {
-      const reply = await callHost<YunworkBalanceView>(YUNWORK_ROUTES.balance)
-      if (reply.result !== undefined) setBalance(reply.result)
+      const reply = await balanceLoader.current(() => callHost<YunworkBalanceView>(YUNWORK_ROUTES.balance))
+      // The answer replaces the last one; it is never added to it. Only the newest may be shown, because requests do
+      // not come back in the order they left.
+      if (balanceOrder.current.isLatest(ticket) && reply.result !== undefined) setBalance(reply.result)
     } finally {
-      setRefreshing(false)
+      if (balanceOrder.current.isLatest(ticket)) setRefreshing(false)
     }
   }, [])
 

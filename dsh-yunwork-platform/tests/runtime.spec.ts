@@ -12,10 +12,11 @@ import {
 } from '../src/host/env-config.ts'
 import {
   DESKTOP_CALLBACK_PATH, DESKTOP_CLIENT_ID, desktopAuthorizeUrl, desktopRedirectUri, desktopToken,
+  fetchDesktopBalance,
 } from '../src/host/api-client.ts'
 import { collectDiagnostics, profileFacts } from '../src/host/diagnostics.ts'
 import { ROUTE_ID, YunworkModels, isYunworkRoute, stableJson, yunworkRoute } from '../src/host/models.ts'
-import { YUNWORK_API_KEY_REF, YUNWORK_ROUTES } from '../src/shared.ts'
+import { YUNWORK_API_KEY_REF, YUNWORK_ROUTES, latestOnly, sharedOnce } from '../src/shared.ts'
 
 const ORIGINS = { YUNWORK_API_BASE_URL: 'https://token.yundashi.com', YUNWORK_AUTH_BASE_URL: 'https://token.yundashi.com' }
 
@@ -347,5 +348,69 @@ describe('the route the plugin manages', () => {
     await models.apply()
     expect(state.route()).toBeUndefined()
     expect(state.record()?.custom).toBe(true)
+  })
+})
+
+describe('the balance the page shows', () => {
+  /** Answer the next balance request with exactly this reading. */
+  function serve (wallet: string, subscriptions: readonly object[] = []): void {
+    vi.stubGlobal('fetch', async () => new Response(
+      JSON.stringify({ success: true, data: { wallet_balance: wallet, quota_display_type: null, subscriptions } }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    ))
+  }
+
+  afterEach(() => { vi.unstubAllGlobals() })
+
+  async function read (wallet: string, subscriptions: readonly object[] = []): Promise<{ walletBalance: string; subscriptions: readonly { remaining_points: string }[] }> {
+    serve(wallet, subscriptions)
+    return await fetchDesktopBalance({
+      authBaseUrl: 'https://token.yundashi.com', token: 'opaque-token', signal: new AbortController().signal,
+    })
+  }
+
+  it('reports each reading as it stands instead of adding it to the one before', async () => {
+    // The page writes the last answer over the previous one; nothing here may accumulate. Refreshing ten times with the
+    // same reading must show that reading ten times, not ten times as much.
+    const signal = new AbortController().signal
+    for (let index = 0; index < 10; index += 1) {
+      serve('1.82')
+      const balance = await fetchDesktopBalance({ authBaseUrl: 'https://token.yundashi.com', token: 'opaque-token', signal })
+      expect(balance.walletBalance).toBe('1.82')
+    }
+    // And a smaller reading afterwards is shown as smaller, not merged away.
+    expect((await read('0')).walletBalance).toBe('0')
+    expect((await read('0.07')).walletBalance).toBe('0.07')
+  })
+
+  it('reports the subscriptions of this reading only, never those of an earlier one', async () => {
+    const one = await read('1.82', [{ plan_title: 'plan', total_points: '10', remaining_points: '4', unlimited: false, end_time: 0 }])
+    expect(one.subscriptions.map(sub => sub.remaining_points)).toEqual(['4'])
+    // The account's subscriptions ended: the answer says so, and the earlier rows are not carried forward.
+    expect((await read('0')).subscriptions).toEqual([])
+  })
+
+  it('shares one request between callers that ask at the same moment', async () => {
+    let calls = 0
+    const load = sharedOnce<number>()
+    const run = async (): Promise<number> => { calls += 1; return 182 }
+
+    const [first, second] = await Promise.all([load(run), load(run)])
+    expect([first, second]).toEqual([182, 182])
+    // Two callers, one read: the account is asked once, not twice for the same figure.
+    expect(calls).toBe(1)
+
+    // A later ask is a new read, so a deliberate refresh still reaches the account.
+    await load(run)
+    expect(calls).toBe(2)
+  })
+
+  it('lets only the newest answer be shown', () => {
+    // Requests do not return in the order they left, so a late one carries an older reading.
+    const order = latestOnly()
+    const older = order.begin()
+    const newer = order.begin()
+    expect(order.isLatest(older)).toBe(false)
+    expect(order.isLatest(newer)).toBe(true)
   })
 })

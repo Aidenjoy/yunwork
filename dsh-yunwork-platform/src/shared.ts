@@ -141,6 +141,41 @@ export interface YunworkReply<T = unknown> {
   readonly error?: YunworkProblem
 }
 
+/**
+ * Share one request between callers that ask at the same moment.
+ *
+ * The balance is read from three places — the sidebar menu, the settings page and a focus event after the user comes
+ * back from the wallet site — and they can overlap. Each extra request is a read the account did not need, and a reader
+ * that is asked twice may answer differently the second time; one shared request makes the answer singular.
+ * @returns a runner that joins the call already in flight, if there is one.
+ */
+export function sharedOnce<T> (): (run: () => Promise<T>) => Promise<T> {
+  let inFlight: Promise<T> | undefined
+  return (run) => {
+    if (inFlight !== undefined) return inFlight
+    let started: Promise<T>
+    try {
+      started = run()
+    } catch (error) {
+      return Promise.reject(error)
+    }
+    inFlight = started.finally(() => { inFlight = undefined })
+    return inFlight
+  }
+}
+
+/**
+ * Number overlapping answers so only the newest may be shown.
+ *
+ * Requests do not come back in the order they left. When they overlap, the slower one carries an older reading, and
+ * writing it last would make the page step backwards — or, read as a change, look like the figure moved on its own.
+ * @returns a counter, and the test for whether a ticket is still the newest.
+ */
+export function latestOnly (): { begin: () => number; isLatest: (ticket: number) => boolean } {
+  let issued = 0
+  return { begin: () => { issued += 1; return issued }, isLatest: (ticket) => ticket === issued }
+}
+
 /** Wallet balance and active subscription summary. */
 export interface YunworkBalanceView {
   readonly walletBalance: string
