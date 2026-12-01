@@ -94,6 +94,37 @@ describe('yunwork-updates', () => {
     assert.equal(newer.notes, '修复若干问题')
   })
 
+  it('treats 2.1.0 as newer than the 2.0.25-next baseline it wraps', async () => {
+    const payload = (version: string) => JSON.stringify({
+      items: [{
+        platform: 'desktop-macos-arm64',
+        type: 'desktop-macos-arm64',
+        version,
+        downloadUrl: 'https://agent.yundashi.com/yundashi-agent-2.1.0-arm64.dmg',
+      }],
+    })
+    assert.equal(normalizeYunworkVersion('2.1.0'), '2.1.0')
+
+    const upgraded = await checkYunworkUpdate({
+      feedUrl: 'https://agent.yundashi.com/api/v2/releases/latest',
+      currentVersion: '2.0.25-next',
+      platform: 'darwin',
+      arch: 'arm64',
+      request: async () => new Response(payload('2.1.0'), { status: 200 }),
+    })
+    assert.equal(upgraded.status, 'update-available')
+    assert.equal(upgraded.latestVersion, '2.1.0')
+
+    const older = await checkYunworkUpdate({
+      feedUrl: 'https://agent.yundashi.com/api/v2/releases/latest',
+      currentVersion: '2.1.0',
+      platform: 'darwin',
+      arch: 'arm64',
+      request: async () => new Response(payload('2.0.25-next'), { status: 200 }),
+    })
+    assert.equal(older.status, 'up-to-date')
+  })
+
   it('rejects http downloadUrl when feedUrl is https, missing downloadUrl, and oversized responses', async () => {
     await assert.rejects(
       () => checkYunworkUpdate({

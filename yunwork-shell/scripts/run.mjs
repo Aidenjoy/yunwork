@@ -224,6 +224,11 @@ async function main (argv) {
       ...(macUnsigned ? { hardenedRuntime: false } : {}),
     }, null, 2)}\n`)
     environment.YUNWORK_BRAND_CONFIG = brandConfigPath
+    // electron-builder merges `extraMetadata.version` before signing, so our own release number reaches the packaged
+    // manifest, Info.plist and the artifact names while the source manifest keeps the upstream baseline version.
+    if (typeof runtime.productVersion === 'string' && runtime.productVersion !== '') {
+      environment.DSH_NEXT_BUILD_VERSION = runtime.productVersion
+    }
   }
 
   // `DSH_AA_SOURCE_REF` is no longer anchored to vendor/agents-anywhere/provenance.json;
@@ -242,6 +247,9 @@ async function main (argv) {
   }
   process.stdout.write(`run: YUNWORK_ENV=${runtime.env}\n`)
   if (packaging) process.stdout.write(`run: YUNWORK_BRAND_CONFIG=${brandConfigPath}\n`)
+  if (packaging && environment.DSH_NEXT_BUILD_VERSION !== undefined) {
+    process.stdout.write(`run: DSH_NEXT_BUILD_VERSION=${environment.DSH_NEXT_BUILD_VERSION}\n`)
+  }
   process.stdout.write(anchoredCommit === undefined
     ? `run: DSH_AA_SOURCE_REF unset (${options.command === 'dist' ? 'a release must verify against the official main' : 'no provenance commit found'})\n`
     : `run: DSH_AA_SOURCE_REF=${anchoredCommit}\n`)

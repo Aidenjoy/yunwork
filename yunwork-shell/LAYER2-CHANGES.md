@@ -29,8 +29,8 @@
 
 | 文件 | 行数 | 性质 |
 |---|---|---|
-| `src/brand-defaults.ts` | +39（新） | 纯常量：`Brand` 类型与上游身份。**不 import 任何模块** |
-| `src/brand.ts` | +86（新） | 解析器：读 `yunwork-runtime.json`，四路探测，**唯一 touch 文件系统的地方** |
+| `src/brand-defaults.ts` | +46（新） | 纯常量：`Brand` 类型与上游身份，外加可选的 `upstreamVersion`（内核版本展示用）。**不 import 任何模块** |
+| `src/brand.ts` | +87（新） | 解析器：读 `yunwork-runtime.json`，四路探测，**唯一 touch 文件系统的地方** |
 | `src/desktop-contract.ts` | +6 / −0 | `import type` + `brand` 字段 |
 | `src/main.ts` | +33 / −17 | `setName`、崩溃上报名、快捷方式名、七个对话框标题、两处重启文案、`updates` 的 disabled 入参 |
 | `src/update-installer.ts` | +6 / −4 | `NEXT_APP_ID = appId`（三个消费者自动跟随）、ProductName 校验、更新中的标题与文案 |
@@ -50,7 +50,7 @@
 | `src/desktop-terminal/windows-shell.ts` | +6 / −1 | 终端窗口标题 |
 | `src/main-window-state.ts` | +1 / −1 | 注释 |
 | `src/client/settings.tsx` | +10 / −4 | `desktopTranslate(language, productName)` |
-| `src/client/updates.tsx` | +2 / −1 | 版本行 |
+| `src/client/updates.tsx` | +16 / −5 | 版本行 + 内核版本行（`upstreamVersion` 有值才显示） |
 | `src/native-ui/onboarding.tsx` | +3 / −2 | 欢迎页标题 |
 | `src/native-ui/main.tsx` | +2 / −1 | bridge 缺失时的通用文案（此时读不到品牌） |
 
@@ -61,7 +61,7 @@
 | 文件 | 行数 | 性质 | 为什么必须在这里 | 复核方式 |
 |---|---|---|---|---|
 | `scripts/prepare-payload.ts` | +14 / −1 | 条件追加一条复制项 | 运行时契约必须随 payload 进 `app.asar`：CLI 无法往 `extraResources` 这个数组里追加（见下），而 payload 的复制清单是唯一能带文件进包的位置。文件不存在时清单与改动前一致 | `shellEntries()` 只在 `yunwork-runtime.json` 存在时追加它 |
-| `scripts/package.ts` | +43 / −2 | 读一个 env 指向的 JSON，追加标量配置 | 安装包名、快捷方式、bundle id、产物文件名只能通过 electron-builder 的标量配置覆盖 | 未设 `YUNWORK_BRAND_CONFIG` 时 `brandFlags()` 返回空数组 |
+| `scripts/package.ts` | +56 / −7 | 读一个 env 指向的 JSON，追加标量配置；构建版本校验放宽到任意 SemVer 正式版 | 安装包名、快捷方式、bundle id、产物文件名只能通过 electron-builder 的标量配置覆盖；`DSH_NEXT_BUILD_VERSION` 现在也承载云大师自己的版本号（`2.1.0`） | 未设 `YUNWORK_BRAND_CONFIG` 时 `brandFlags()` 返回空数组；四段号与前导零仍被拒绝 |
 
 **`extraResources` 此路不通（实测，别再试）**：`--config.extraResources[0].from=x` 被 yargs 解析成键名 `extraResources[0]`；`--config.extraResources.0.from=x` 解析成 `{"extraResources":{"0":{…}}}`；而 `builder-util-runtime` 的 `deepAssign` 不会把它并进数组。三条结果都是对象，schema 拒绝。契约改走 payload 之后，这个限制不再影响品牌落地。
 

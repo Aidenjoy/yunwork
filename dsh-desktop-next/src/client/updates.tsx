@@ -15,6 +15,9 @@ export function NextUpdateSettings({ state, language, run }: { state: DesktopSta
   return <section className="dshDesktopSettingsGroup" data-next-updates>
     <h3>{t('应用更新', 'App updates')}</h3>
     <p className="dshDesktopSettingsHint">{state.brand?.productName ?? UPSTREAM_BRAND.productName} · {state.version}</p>
+    {state.brand?.upstreamVersion !== undefined && (
+      <p className="dshDesktopSettingsHint">{t('内核版本：', 'Kernel version: ')}{state.brand.upstreamVersion}</p>
+    )}
     <p role={update.phase === 'error' ? 'alert' : 'status'}>{updateLabel(update, language)}</p>
     {update.notes && (update.phase === 'available' || update.phase === 'ready') && <p className="dshDesktopSettingsHint">{update.notes}</p>}
     {update.phase === 'ready' && <p className="dshDesktopSettingsHint">{t('安装时会重启应用并中断正在运行的任务，Profile 和会话会保留。', 'Installation restarts the app and interrupts running tasks. Profiles and sessions are retained.')}</p>}

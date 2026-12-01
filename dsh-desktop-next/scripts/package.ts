@@ -33,13 +33,15 @@ const APP_ID = (JSON.parse(readFileSync(join(desktopRoot, 'package.json'), 'utf8
  * read), `Info.plist` `CFBundleShortVersionString`/`CFBundleVersion`, and the
  * `${version}` artifact name. That produces an installable, correctly signed
  * release whose version differs from the source tree, without editing any
- * version declaration. Only the two shapes the Next channel accepts are allowed.
- * The bundled interpreter payloads and the prepared archive payload record the
- * same version.
+ * version declaration. Any SemVer release is allowed — `2.1.0` for a branded
+ * build's own release number, `x.y.z-next`/`x.y.z-next.N` for the Next channel —
+ * while four-segment numbers and leading zeros stay rejected, because
+ * neither electron-builder nor SemVer accepts them.
  */
 const TEST_BUILD_VERSION = process.env.DSH_NEXT_BUILD_VERSION
-if (TEST_BUILD_VERSION !== undefined && !/^[0-9]+\.[0-9]+\.[0-9]+-next(?:\.[0-9]+)?$/u.test(TEST_BUILD_VERSION)) {
-  throw new Error(`DSH_NEXT_BUILD_VERSION must be x.y.z-next or x.y.z-next.N; received ${TEST_BUILD_VERSION}`)
+const SEMVER = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?$/u
+if (TEST_BUILD_VERSION !== undefined && !SEMVER.test(TEST_BUILD_VERSION)) {
+  throw new Error(`DSH_NEXT_BUILD_VERSION must be a SemVer release such as x.y.z or x.y.z-next.N; received ${TEST_BUILD_VERSION}`)
 }
 const buildVersion = expectedNextVersion(desktopRoot)
 

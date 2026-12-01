@@ -26,6 +26,13 @@ export interface Brand {
   dataDirName: string
   /** The feed this build updates from, or `null` when it does not update itself. */
   updateFeedUrl: string | null
+  /**
+   * The upstream desktop version this build wraps, when the contract names one.
+   *
+   * A branded build carries its own release number as `version`; this is the baseline the payload was built from, and
+   * the About area shows it beside that number so a support report names both without guessing. Absent upstream.
+   */
+  upstreamVersion?: string
 }
 
 /** The upstream Desktop's identity, used when this build was given none. */

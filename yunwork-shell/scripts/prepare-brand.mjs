@@ -11,7 +11,7 @@
  * The field names below are a contract: `dsh-yunwork-platform`'s env-config reads this file in
  * Phase 2 and fails on an unknown `version`.
  */
-import { chmodSync, existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { availableEnvironments, resolveProfile } from './resolve-profile.mjs'
 
@@ -19,6 +19,9 @@ const SHELL_ROOT = resolve(import.meta.dirname, '..')
 const BUILD_DIRECTORY = join(SHELL_ROOT, '.yunwork-build')
 const RUNTIME_FILE = join(BUILD_DIRECTORY, 'yunwork-runtime.json')
 const ASSET_DIRECTORY = join(SHELL_ROOT, 'assets')
+
+/** The upstream desktop baseline this build wraps. Read, never written: the product version is ours alone. */
+const UPSTREAM_MANIFEST = join(SHELL_ROOT, '..', 'dsh-desktop-next', 'package.json')
 
 /** Bumped only when the shape of the runtime file changes in a way the reader must notice. */
 const RUNTIME_VERSION = 2
@@ -38,10 +41,23 @@ const REQUIRED_ASSETS = [
 ]
 
 /**
+ * The upstream desktop version this build wraps, read from the base's manifest so it cannot drift.
+ *
+ * The packaged application reports its own `version`, which is our release number; this one is the baseline the
+ * payload was built from, and the About area shows both so a support report names the pair unambiguously.
+ */
+function upstreamVersion () {
+  const manifest = JSON.parse(readFileSync(UPSTREAM_MANIFEST, 'utf8'))
+  const version = typeof manifest.version === 'string' ? manifest.version.trim() : ''
+  if (version === '') throw new Error(`${UPSTREAM_MANIFEST} declares no version`)
+  return version
+}
+
+/**
  * Project the resolved profile onto the runtime contract, in a fixed key order so the generated
  * file diffs cleanly and a reader can scan it top to bottom.
  */
-function toRuntime (profile) {
+function toRuntime (profile, upstream) {
   return {
     version: RUNTIME_VERSION,
     productName: profile.productName,
@@ -62,6 +78,10 @@ function toRuntime (profile) {
     anywhereServerUrl: profile.anywhereServerUrl ?? null,
     anywhereWebUrl: profile.anywhereWebUrl ?? null,
     env: profile.env,
+    // Our own release number, independent of the upstream baseline the payload is built from.
+    productVersion: profile.productVersion,
+    // The upstream desktop version this build wraps; shown beside the product version in the About area.
+    upstreamVersion: upstream,
   }
 }
 
@@ -86,7 +106,7 @@ export function prepareBrand ({ env, outFile = RUNTIME_FILE, onWarning = () => {
   }
 
   const profile = resolveProfile({ env, onWarning: warn })
-  const runtime = toRuntime(profile)
+  const runtime = toRuntime(profile, upstreamVersion())
 
   mkdirSync(BUILD_DIRECTORY, { recursive: true })
   const destination = resolve(outFile)

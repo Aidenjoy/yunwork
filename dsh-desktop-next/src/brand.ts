@@ -71,6 +71,7 @@ function resolve(): Brand {
     dataDirName: text(record.dataDirName) ?? UPSTREAM_BRAND.dataDirName,
     // `null` is a decision — this build does not update itself — so only a non-empty string replaces it.
     updateFeedUrl: text(feed) ?? (feed === null ? null : UPSTREAM_BRAND.updateFeedUrl),
+    upstreamVersion: text(record.upstreamVersion),
   }
 }
 
