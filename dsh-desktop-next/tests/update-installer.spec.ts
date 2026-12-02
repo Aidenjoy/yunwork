@@ -94,71 +94,80 @@ it('notices a Windows installer removed from the temporary directory before the 
   expect(spawnMock).not.toHaveBeenCalled()
 })
 
-it('stages the verified macOS app bundle and launches the detached progress updater script', async () => {
+it('opens the downloaded macOS disk image instead of replacing the installed application', async () => {
   const root = await mkdtemp(join(tmpdir(), 'next-mac-update-')); roots.push(root)
-  const applications = join(root, 'Applications')
-  const installedBundle = join(applications, 'DSH NEXT.app')
-  const installedExecutable = join(installedBundle, 'Contents', 'MacOS', 'DSH NEXT')
-  await mkdir(join(installedBundle, 'Contents', 'MacOS'), { recursive: true })
-  await writeFile(installedExecutable, 'binary')
-  const staging = join(root, 'staging')
-  await mkdir(staging, { recursive: true })
-  const dmg = join(staging, 'DSH-NEXT-2.0.18-next.1.dmg')
+  const dmg = join(root, 'DSH-NEXT-2.0.18-next.1.dmg')
   await writeFile(dmg, 'dmg')
-
-  execFileMock.mockImplementation((file: string, args: string[], _opts: unknown, callback: (err: Error | null, stdout: string, stderr: string) => void) => {
-    if (file === '/usr/bin/hdiutil' && args[0] === 'attach') {
-      const mountPoint = args[args.indexOf('-mountpoint') + 1]!
-      const mountedBundle = join(mountPoint, 'DSH NEXT.app')
-      mkdir(join(mountedBundle, 'Contents', 'Resources', 'app'), { recursive: true })
-        .then(() => writeFile(join(mountedBundle, 'Contents', 'Resources', 'app', 'package.json'), JSON.stringify({
-          name: 'dsh-desktop-next',
-          version: '2.0.18-next.1',
-        })))
-        .then(() => callback(null, '', ''), err => callback(err as Error, '', ''))
-      return
-    }
-    if (file === '/usr/libexec/PlistBuddy') {
-      callback(null, 'ai.deepseek.dsh.desktop.next\n', '')
-      return
-    }
-    if (file === '/usr/bin/codesign' && args[0] === '--verify') {
-      callback(null, '', '')
-      return
-    }
-    if (file === '/usr/bin/codesign' && args[0] === '-dv') {
-      callback(null, '', 'TeamIdentifier=742992243H\n')
-      return
-    }
-    if (file === '/usr/bin/ditto') {
-      const destination = args[1]!
-      mkdir(destination, { recursive: true }).then(() => callback(null, '', ''), err => callback(err as Error, '', ''))
-      return
-    }
-    if (file === '/usr/bin/hdiutil' && args[0] === 'detach') {
-      callback(null, '', '')
-      return
-    }
-    callback(new Error(`Unexpected execFile: ${file} ${args.join(' ')}`), '', '')
-  })
-  mockSpawnSuccess()
-
+  const openPath = vi.fn(async () => '')
+  const showItemInFolder = vi.fn()
   const installer = new NextUpdateInstaller({
     platform: 'darwin',
-    executable: installedExecutable,
-    language: () => 'zh-CN',
+    executable: '/Applications/DSH NEXT.app/Contents/MacOS/DSH NEXT',
+    openPath,
+    showItemInFolder,
     log: vi.fn(),
   })
-  await installer.prepare(dmg, '2.0.18-next.1', staging, new AbortController().signal)
+  await installer.prepare(dmg, '2.0.18-next.1', root, new AbortController().signal)
   await installer.stage()
   await installer.launch()
 
-  expect(spawnMock).toHaveBeenCalledOnce()
-  const [command, args, spawnOptions] = spawnMock.mock.calls[0] as [string, string[], { env: Record<string, string>; detached: boolean }]
-  expect(command).toBe('/bin/sh')
-  expect(args[0]).toBe('-c')
-  expect(spawnOptions.detached).toBe(true)
-  expect(spawnOptions.env.DSH_UPDATE_STAGED).toBe(join(staging, 'DSH NEXT.app'))
-  expect(spawnOptions.env.DSH_UPDATE_INSTALLED).toBe(installedBundle)
-  expect(spawnOptions.env.DSH_UPDATE_MESSAGE).toContain('2.0.18-next.1')
+  expect(openPath).toHaveBeenCalledExactlyOnceWith(dmg)
+  expect(showItemInFolder).not.toHaveBeenCalled()
+  expect(spawnMock).not.toHaveBeenCalled()
+  // Nothing is mounted, copied or signed off: the user drags the app out of the disk image.
+  expect(execFileMock).not.toHaveBeenCalled()
 })
+
+it('reveals the macOS disk image in the file manager when the system cannot open it', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'next-mac-update-reveal-')); roots.push(root)
+  const dmg = join(root, 'DSH-NEXT-2.0.18-next.1.dmg')
+  await writeFile(dmg, 'dmg')
+  const showItemInFolder = vi.fn()
+  const installer = new NextUpdateInstaller({
+    platform: 'darwin',
+    executable: '/Applications/DSH NEXT.app/Contents/MacOS/DSH NEXT',
+    openPath: async () => 'The application cannot be opened.',
+    showItemInFolder,
+    log: vi.fn(),
+  })
+  await installer.prepare(dmg, '2.0.18-next.1', root, new AbortController().signal)
+  await installer.stage()
+  await installer.launch()
+
+  expect(showItemInFolder).toHaveBeenCalledExactlyOnceWith(dmg)
+})
+
+it('falls back to /usr/bin/open when the installer runs without Electron', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'next-mac-update-open-')); roots.push(root)
+  const dmg = join(root, 'DSH-NEXT-2.0.18-next.1.dmg')
+  await writeFile(dmg, 'dmg')
+  execFileMock.mockImplementation((_file: string, _args: string[], _opts: unknown, callback: (err: Error | null, stdout: string, stderr: string) => void) => {
+    callback(null, '', '')
+  })
+  const installer = new NextUpdateInstaller({
+    platform: 'darwin',
+    executable: '/Applications/DSH NEXT.app/Contents/MacOS/DSH NEXT',
+    log: vi.fn(),
+  })
+  await installer.prepare(dmg, '2.0.18-next.1', root, new AbortController().signal)
+  await installer.stage()
+  await installer.launch()
+
+  expect(execFileMock).toHaveBeenCalledTimes(1)
+  expect(execFileMock.mock.calls[0]?.[0]).toBe('/usr/bin/open')
+  expect(execFileMock.mock.calls[0]?.[1]).toEqual([dmg])
+})
+
+it('rejects a macOS update package that is not a disk image before quitting for it', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'next-mac-update-zip-')); roots.push(root)
+  const archive = join(root, 'DSH-NEXT-2.0.18-next.1.zip')
+  await writeFile(archive, 'zip')
+  const installer = new NextUpdateInstaller({
+    platform: 'darwin',
+    executable: '/Applications/DSH NEXT.app/Contents/MacOS/DSH NEXT',
+    log: vi.fn(),
+  })
+  await expect(installer.prepare(archive, '2.0.18-next.1', root, new AbortController().signal)).rejects.toThrow('Expected a .dmg update package')
+  await expect(installer.stage()).rejects.toThrow('No prepared Next update')
+})
+

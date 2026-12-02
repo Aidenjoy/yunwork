@@ -32,8 +32,8 @@
 | `src/brand-defaults.ts` | +46（新） | 纯常量：`Brand` 类型与上游身份，外加可选的 `upstreamVersion`（内核版本展示用）。**不 import 任何模块** |
 | `src/brand.ts` | +87（新） | 解析器：读 `yunwork-runtime.json`，四路探测，**唯一 touch 文件系统的地方** |
 | `src/desktop-contract.ts` | +6 / −0 | `import type` + `brand` 字段 |
-| `src/main.ts` | +33 / −17 | `setName`、崩溃上报名、快捷方式名、七个对话框标题、两处重启文案、`updates` 的 disabled 入参 |
-| `src/update-installer.ts` | +6 / −4 | `NEXT_APP_ID = appId`（三个消费者自动跟随）、ProductName 校验、更新中的标题与文案 |
+| `src/main.ts` | +58 / −23 | `setName`、崩溃上报名、快捷方式名、七个对话框标题、两处重启文案、`updates` 的 disabled 入参、macOS 更新透传 `openPath`/`showItemInFolder` |
+| `src/update-installer.ts` | +30 / −129 | `NEXT_APP_ID = appId`（三个消费者自动跟随）、ProductName 校验；macOS 改为打开 DMG 让用户拖拽安装后退出，随之删除挂载 / 验签 / staging 的 `hdiutil` 脚本与 ObjC 进度窗 |
 | `src/update-state.ts` | +4 / −0 | `disabled` 字段 + 更新文案 / 动作两处早退 |
 | `src/updates.ts` | +8 / −2 | `disabled` 入参，`start`/`check`/`download` 三处早退 |
 | `src/sandbox-launch.ts` | +19 / −18 | 沙箱失败解释的六段文案 |
@@ -50,9 +50,10 @@
 | `src/desktop-terminal/windows-shell.ts` | +6 / −1 | 终端窗口标题 |
 | `src/main-window-state.ts` | +1 / −1 | 注释 |
 | `src/client/settings.tsx` | +10 / −4 | `desktopTranslate(language, productName)` |
-| `src/client/updates.tsx` | +16 / −5 | 版本行 + 内核版本行（`upstreamVersion` 有值才显示） |
+| `src/client/updates.tsx` | +20 / −6 | 版本行 + 内核版本行（`upstreamVersion` 有值才显示）+ macOS 打开安装包引导文案 |
 | `src/native-ui/onboarding.tsx` | +3 / −2 | 欢迎页标题 |
 | `src/native-ui/main.tsx` | +2 / −1 | bridge 缺失时的通用文案（此时读不到品牌） |
+| `tests/update-installer.spec.ts` | +64 / −55 | 唯一的测试改动：macOS 用例改写成新流程——只调用 `openPath`、打不开时在文件管理器中显示、无 Electron 时回退 `/usr/bin/open`、非 `.dmg` 在退出前被拒 |
 
 合计：**+232 / −82**（既有文件），**+125**（两个新文件），加一个 vendor tarball。
 
@@ -83,14 +84,12 @@
 
 **2. 无业务逻辑。** 全部业务仍在第 3 层：账号、模型路由、契约生成都在 `dsh-yunwork-platform/` 与 `yunwork-shell/`。第 2 层只做两件事——读一个 JSON、把已有字面量换成读到的值。
 
-**3. 不含硬编码品牌值。** `DSH NEXT` 在本层仍出现 5 次，全部登记在案：
+**3. 不含硬编码品牌值。** `DSH NEXT` 在本层仍出现 2 次，全部登记在案：
 
 | 位置 | 为什么留着 |
 |---|---|
 | `src/brand-defaults.ts` 的 `productName` | 这是上游身份的**唯一**出处，本层所有兜底都引用它。它必须叫这个名字，否则「没给契约的构建看起来像上游」就不成立。数据目录名已改为 `.dsh`，不再是第二个字面量 |
 | `src/data-directory.ts` 的一句注释 | 说明上游 appData 目录叫 `DSH NEXT`，没有代码读它，登记给校验器以免出现 unexplained hit |
-| `src/update-installer.ts` 的 ObjC 脚本兜底两处 | 进程内 fallback，正常路径由主进程传入的变量覆盖 |
-| `src/native-ui/index.html` 的 `<title>` | 静态文件，读不到契约。窗口标题已由 `page-title-updated` 压住（见下），页内不显示它 |
 
 ## 一条必须知道的结构约束
 
@@ -130,8 +129,8 @@ grep -rl 'node:fs' lib/native-ui | wc -l                                        
 8. **未注入契约的构建保持上游行为。** 无契约时 `contractPath` 为 `undefined`，`disabled` 为假，上游构建照旧检查更新；这也是第 7 条只对品牌态生效的原因。
 9. **Windows 终端标题不含中文。** `.cmd` 按控制台代码页解码，UTF-8 的品牌名在 GBK 下会乱码；非 ASCII 名称退回中性标题，ASCII 名称照旧。
 10. **浏览器回退依赖系统协议处理器。** 桌面登录窗口打不开时会退回系统默认浏览器；极老的 Windows 若缺少 URL 协议处理器，接口返回 `none`，页面仍保留手动打开授权的链接。
-11. **`tests/` 一行未改，前提是「测试环境各路全 miss」。** 这些路径在测试里都取不到契约（`YUNWORK_RUNTIME` 未设、`process.resourcesPath` 未定义、`dirname(execPath)/resources` 与 `app.asar` 不存在），因此 103 处上游断言仍然成立。**若将来有人在测试进程里设了 `YUNWORK_RUNTIME`，这 103 处会一起变红**——那是设计使然，不是回归。
-12. **7 项 vitest 失败是本机环境所致**，与本改动无关：Windows 下无权创建符号链接（`diagnostics`、`mac-runtime`、`sign-runtime`）、Linux 桌面项（`installed-app-icon` 两项）、登录 shell（`shell-environment`）、POSIX 路径期望（`official-computer-use`）。同一批失败在改动前同样存在。其余 1440 项通过，41 项跳过。
+11. **`tests/` 只有一个 macOS 更新用例随流程改写，其余断言仍以「测试环境各路全 miss」为前提。** 这些路径在测试里都取不到契约（`YUNWORK_RUNTIME` 未设、`process.resourcesPath` 未定义、`dirname(execPath)/resources` 与 `app.asar` 不存在），因此 103 处上游断言仍然成立。**若将来有人在测试进程里设了 `YUNWORK_RUNTIME`，这 103 处会一起变红**——那是设计使然，不是回归。
+12. **7 项 vitest 失败是本机环境所致**，与本改动无关：Windows 下无权创建符号链接（`diagnostics`、`mac-runtime`、`sign-runtime`）、Linux 桌面项（`installed-app-icon` 两项）、登录 shell（`shell-environment`）、POSIX 路径期望（`official-computer-use`）。同一批失败在改动前同样存在。另有 `tests/main-lifecycle.spec.ts` 的 6 项关机 / 强制退出用例在本机失败（改动前单独跑该文件同样 6 failed / 84 passed），不是更新流程改动引入的。其余 1440 项通过，41 项跳过。
 
 ## 根目录 package.json 的 yunwork 入口（第 3 层，不在第 2 层配额内）
 

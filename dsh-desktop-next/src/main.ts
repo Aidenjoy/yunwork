@@ -284,7 +284,8 @@ const native = new NativeDesktop({ root, language: () => windowsLanguage, state,
 const permissions = createNativePermissions()
 const updateInstaller = new NextUpdateInstaller({ platform: process.platform, executable: process.execPath,
   language: () => windowsLanguage,
-  log: error => runtime.diagnostics.append(String(error), 'warn') })
+  log: error => runtime.diagnostics.append(String(error), 'warn'),
+  openPath: p => shell.openPath(p), showItemInFolder: p => shell.showItemInFolder(p) })
 const updateArch = process.platform === 'darwin' ? macUpdateArch(process.arch, app.runningUnderARM64Translation)
   : process.platform === 'win32' && (process.arch === 'arm64' || process.arch === 'x64') ? process.arch : undefined
 const yunworkFeedSupported = Boolean(brand.updateFeedUrl && yunworkReleaseType(process.platform, updateArch) !== undefined)
