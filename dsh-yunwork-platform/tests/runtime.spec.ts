@@ -124,6 +124,26 @@ describe('diagnostics', () => {
   it('is reachable only under /api, the single prefix the Host transport owns', () => {
     expect(YUNWORK_ROUTES.diagnostics.startsWith('/api/')).toBe(true)
   })
+
+  it('accepts merged yunwork-shell profiles (base + prod/dev) including productVersion and upstreamVersion', async () => {
+    const { readFileSync } = await import('node:fs')
+    const { parseRuntimeFile } = await import('../src/host/env-config.js')
+    const base = JSON.parse(readFileSync(join(process.cwd(), '..', 'yunwork-shell', 'profiles', 'base.json'), 'utf8'))
+    for (const envName of ['prod', 'dev']) {
+      const overlay = JSON.parse(readFileSync(join(process.cwd(), '..', 'yunwork-shell', 'profiles', `${envName}.json`), 'utf8'))
+      const merged = {
+        ...base,
+        ...overlay,
+        version: 2,
+        env: envName,
+        productVersion: '2.1.1',
+        upstreamVersion: '0.2.3-alpha.2',
+      }
+      const parsed = parseRuntimeFile(merged, `yunwork-runtime.${envName}.json`)
+      expect(parsed.productVersion).toBe('2.1.1')
+      expect(parsed.upstreamVersion).toBe('0.2.3-alpha.2')
+    }
+  })
 })
 
 describe('desktopAuthorizeUrl', () => {

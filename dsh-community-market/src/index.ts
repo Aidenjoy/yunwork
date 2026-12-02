@@ -5,6 +5,7 @@ import type {} from '@deepseek-ai/dsh-plugin-manager'
 import type {} from '@deepseek-ai/dsh-storage-domain'
 import { registerMarketRoutes } from './host/routes.js'
 import { DeferredMarketStateStore } from './catalog/state-store.js'
+import { DefaultCatalogService } from './catalog/service.js'
 import { createRestrictedHttpClient } from './network/restricted-http.js'
 import {
   createMarketPackageVerifier,
@@ -83,6 +84,32 @@ export function apply(ctx: Context): void {
         createMarketPackageVerifier(npmRegistryHttp),
         {
           logFailure: message => ctx.logger.error(message),
+          catalogUpdateLookup: (() => {
+            let inFlight: Promise<readonly { packageName?: string; id?: string; version?: string; tarballUrl?: string }[]> | undefined
+            let cachedItems: readonly { packageName?: string; id?: string; version?: string; tarballUrl?: string }[] | undefined
+            let cachedAt = 0
+            return async (packageName: string, signal: AbortSignal) => {
+              if (!cachedItems || Date.now() - cachedAt >= 15_000) {
+                if (!inFlight) {
+                  const catalog = new DefaultCatalogService({ load: async () => state.getSources() }, npmRegistryHttp)
+                  inFlight = catalog.fetch({ refresh: true }, signal)
+                    .then(results => {
+                      const items = results.flatMap(entry => entry.snapshot?.items ?? [])
+                      cachedItems = items
+                      cachedAt = Date.now()
+                      return items
+                    })
+                    .catch(() => cachedItems ?? [])
+                    .finally(() => { inFlight = undefined })
+                }
+                await inFlight
+              }
+              const matched = (cachedItems ?? []).find(item => item.packageName === packageName || item.id === packageName)
+              const spec = matched?.tarballUrl ?? matched?.packageName
+              if (!matched?.version || !spec) return undefined
+              return { version: matched.version, spec }
+            }
+          })(),
         },
       )
       installService = service

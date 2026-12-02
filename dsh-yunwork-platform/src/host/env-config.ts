@@ -87,6 +87,8 @@ export interface YunworkConfig {
   readonly insecure: boolean
   readonly updateFeedUrl: string | null
   readonly env: string
+  readonly productVersion?: string
+  readonly upstreamVersion?: string
 }
 
 /** A deployment fact that is absent or unusable; the message names the field and how to supply it. */
@@ -140,6 +142,8 @@ const runtimeFileSchema = z.object({
   insecure: z.boolean(),
   updateFeedUrl: z.string().nullable(),
   env: z.string().min(1),
+  productVersion: z.string().min(1).optional(),
+  upstreamVersion: z.string().min(1).optional(),
   // Strictly validate only the required fields consumed by this plugin; strip/allow extra shared contract fields
   // (e.g. `anywhere*`, update feed, market source) added by other modules in the v2 runtime contract.
 })

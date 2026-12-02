@@ -301,7 +301,7 @@ export interface LlmDiscoveryService {
 
 function normalizeOriginUrl (raw: string | undefined): string {
   if (!raw) return ''
-  return raw.trim().replace(/\/+$/, '').toLowerCase()
+  return raw.trim().replace(/\/+$/, '').replace(/\/v1$/i, '').toLowerCase()
 }
 
 /**

@@ -209,6 +209,15 @@ describe('YunworkAccount.syncModels', () => {
     expect((await account.models.view()).custom).toBe(false)
     expect(originalDiscover).not.toHaveBeenCalled()
 
+    // Exact frontend parameter shape with /v1 suffix and no provider field
+    const byUrlResult = await mockLlm.discoverModels(PI_AI_ENTRY, {
+      baseURL: 'https://api.example.com/v1',
+      api: 'anthropic-messages',
+      apiKey: 'sk-test',
+    } as never)
+    expect(byUrlResult.map(m => m.id)).toEqual(['model-info-1'])
+    expect(originalDiscover).not.toHaveBeenCalled()
+
     const otherResult = await mockLlm.discoverModels(PI_AI_ENTRY, { provider: 'openai' })
     expect(otherResult).toEqual([{ id: 'upstream-openai-model' }])
     expect(originalDiscover).toHaveBeenCalledTimes(1)

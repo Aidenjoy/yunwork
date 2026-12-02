@@ -211,6 +211,7 @@ interface UpdateIntent {
   readonly to: string
   /** The registry that listed the target; the manager checks and installs it there first. */
   readonly registry: Registry
+  readonly spec?: string
   readonly profile: MarketDesktopProfile
   readonly expiresAt: number
 }
@@ -258,6 +259,25 @@ export interface MarketInstallServiceOptions {
   readonly activationPollMs?: number
   /** Receives bounded package-manager failures for the Desktop persistent log. */
   readonly logFailure?: (message: string) => void
+  /** Fallback lookup against the active community catalog (e.g. tarballUrl items not on npm). */
+  readonly catalogUpdateLookup?: (
+    packageName: string,
+    signal: AbortSignal,
+  ) => Promise<{ readonly version: string; readonly spec: string } | undefined>
+}
+
+export function isNewerSemver(remote: string | undefined, installed: string | undefined): boolean {
+  if (!remote || !installed) return false
+  const parse = (v: string): [number, number, number] | undefined => {
+    const m = /^v?(\d+)\.(\d+)\.(\d+)/.exec(v.trim())
+    return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : undefined
+  }
+  const r = parse(remote)
+  const i = parse(installed)
+  if (!r || !i) return false
+  if (r[0] !== i[0]) return r[0] > i[0]
+  if (r[1] !== i[1]) return r[1] > i[1]
+  return r[2] > i[2]
 }
 
 function stableExactVersion(value: unknown): value is string {
@@ -415,7 +435,7 @@ function marketListedBundle(bundle: BundleInfo): boolean {
  * protects is read-only, and a bundle it cannot read can be switched off but not on.
  * @param updates Whether the manager lists and installs newer versions; DSH releases before 0.2.2 do not.
  */
-export function marketInstallationView(bundle: BundleInfo, updates = false): MarketInstallationView | undefined {
+export function marketInstallationView(bundle: BundleInfo, updates = false, allowCatalogUpdates = false): MarketInstallationView | undefined {
   if (!marketListedBundle(bundle)) return undefined
   const editable = bundle.readOnlyReason === undefined
   return {
@@ -427,8 +447,12 @@ export function marketInstallationView(bundle: BundleInfo, updates = false): Mar
     // A bundle the Host cannot read can still be switched off, never on.
     toggleable: editable && (bundle.enabled || bundle.error === undefined),
     removable: editable && bundle.removable,
-    // rc.2 distinguishes registry updates from pinned Git updates. This UI lists registry versions.
-    updatable: updates && editable && ('update' in bundle ? bundle.update === 'registry' : 'updatable' in bundle && bundle.updatable === true),
+    // rc.2 distinguishes registry updates from pinned Git updates. This UI lists registry versions,
+    // and falls back to the active community catalog when `allowCatalogUpdates` is enabled.
+    updatable: updates && editable && (
+      ('update' in bundle ? bundle.update === 'registry' : 'updatable' in bundle && bundle.updatable === true)
+      || (allowCatalogUpdates && bundle.installed && bundle.version !== undefined)
+    ),
     ...(bundle.error === undefined ? {} : { error: bundle.error.code }),
   }
 }
@@ -528,6 +552,7 @@ export class MarketInstallService {
   private readonly activationGraceMs: number
   private readonly activationPollMs: number
   private readonly logFailure: ((message: string) => void) | undefined
+  private readonly catalogUpdateLookup: MarketInstallServiceOptions['catalogUpdateLookup']
   private readonly generation = new AbortController()
   private operationActive = false
   private closed = false
@@ -546,6 +571,7 @@ export class MarketInstallService {
     this.activationGraceMs = options.activationGraceMs ?? ACTIVATION_GRACE_MS
     this.activationPollMs = options.activationPollMs ?? ACTIVATION_POLL_MS
     this.logFailure = options.logFailure
+    this.catalogUpdateLookup = options.catalogUpdateLookup
     for (const [label, value] of [
       ['intent TTL', this.intentTtlMs],
       ['candidate TTL', this.candidateTtlMs],
@@ -828,6 +854,7 @@ export class MarketInstallService {
     }
     const target = updateCandidate(list)
     if (target === undefined) throw new MarketInstallError('not-available', 'No newer version of this plugin can be installed.')
+    const catalogSpec = (target as { spec?: string }).spec
     const expiresAt = this.now() + this.intentTtlMs
     const token = this.issueIntent({
       kind: 'update',
@@ -835,6 +862,7 @@ export class MarketInstallService {
       from: list.installed,
       to: target.version,
       registry: list.registry,
+      ...(catalogSpec === undefined ? {} : { spec: catalogSpec }),
       profile,
       expiresAt,
     })
@@ -864,6 +892,23 @@ export class MarketInstallService {
       // The manager checks the target on the registry. With HMR it removes the installed version and installs the
       // target with the same selection, installing the removed version again when the target fails; without HMR it
       // installs over the running version for the next start.
+      if (intent.spec !== undefined) {
+        await this.runChange(
+          () => manager.removeBundle(intent.packageName),
+          'The previous plugin version could not be removed before updating.',
+        )
+        const installed = await this.runChange(
+          () => manager.installBundle(intent.spec!),
+          'The plugin update could not be installed.',
+        )
+        return {
+          packageName: intent.packageName,
+          fromVersion: intent.from,
+          version: intent.to,
+          outcome: 'updated',
+          application: installed.application,
+        }
+      }
       let update: PluginUpdateResult
       try {
         update = await manager.updateBundle(intent.packageName, intent.to, { registry: intent.registry })
@@ -969,7 +1014,7 @@ export class MarketInstallService {
       throw new MarketInstallError('not-available', 'The plugin manager of this DSH release does not update plugins.')
     }
     const bundle = (await this.listBundles()).find(item => item.name === packageName)
-    if (bundle === undefined || marketInstallationView(bundle, true)?.updatable !== true) {
+    if (bundle === undefined || marketInstallationView(bundle, true, this.catalogUpdateLookup !== undefined)?.updatable !== true) {
       throw new MarketInstallError('conflict', 'This plugin can no longer be updated here. Refresh and try again.')
     }
     return { manager, bundle }
@@ -977,7 +1022,7 @@ export class MarketInstallService {
 
   /** List an updatable bundle's newer versions, or why no registry listed them. */
   private async listUpdateVersions(packageName: string, signal: AbortSignal): Promise<ListedVersions | UnlistedVersions> {
-    const { manager } = await this.updatableBundle(packageName)
+    const { manager, bundle } = await this.updatableBundle(packageName)
     signal.throwIfAborted()
     let list: PluginVersionList
     try {
@@ -985,12 +1030,37 @@ export class MarketInstallService {
       list = await manager.listVersions(packageName, {}, signal)
     } catch (cause) {
       signal.throwIfAborted()
+      const fallback = await this.catalogUpdateLookup?.(packageName, signal)
+      if (fallback && bundle.version !== undefined && isNewerSemver(fallback.version, bundle.version)) {
+        return {
+          status: 'listed',
+          installed: bundle.version,
+          registry: 'npm',
+          attempts: [],
+          omitted: 0,
+          versions: [{ version: fallback.version, bundle: true, spec: fallback.spec } as never],
+        }
+      }
       throw this.packageManagerError(
         'The plugin manager could not list the plugin versions.',
         cause instanceof Error ? cause.stack ?? cause.message : String(cause),
       )
     }
     signal.throwIfAborted()
+    if (list.status === 'listed') {
+      if (updateCandidate(list) !== undefined) return list
+    }
+    const fallback = await this.catalogUpdateLookup?.(packageName, signal)
+    if (fallback && bundle.version !== undefined && isNewerSemver(fallback.version, bundle.version)) {
+      return {
+        status: 'listed',
+        installed: bundle.version,
+        registry: 'npm',
+        attempts: [],
+        omitted: 0,
+        versions: [{ version: fallback.version, bundle: true, spec: fallback.spec } as never],
+      }
+    }
     if (list.status === 'listed') return list
     switch (list.problem) {
       case 'not-updatable':
