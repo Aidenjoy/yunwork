@@ -85,6 +85,18 @@ function fingerprint (value: unknown): string {
   return createHash('sha256').update(stableJson(value)).digest('hex')
 }
 
+function managedFingerprint (route: Partial<PiAiRoute>): string {
+  const models = Array.isArray(route.models)
+    ? route.models.map(m => m.id).filter(Boolean).sort()
+    : []
+  return fingerprint({
+    baseUrl: route.baseURL ?? '',
+    api: route.api ?? '',
+    apiKeyEnv: route.apiKeyEnv ?? '',
+    models,
+  })
+}
+
 /** A write the settings refused because the Profile changed since it was read. */
 function isConflict (error: unknown): boolean {
   return typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 'SETTINGS_CONFLICT'
@@ -179,12 +191,17 @@ export class YunworkModels {
    * @param apiBaseUrl - the gateway origin the route points at.
    * @param apiKey - the account's language key.
    */
-  async load (apiBaseUrl: string, apiKey: string, signal: AbortSignal): Promise<void> {
+  async load (
+    apiBaseUrl: string,
+    apiKey: string,
+    signal: AbortSignal,
+    options?: { readonly resetCustom?: boolean },
+  ): Promise<void> {
     const models = await fetchTextModels({ apiBaseUrl, apiKey, signal })
     this.catalog = models
     this.origin = apiBaseUrl
     this.failure = undefined
-    await this.follow()
+    await this.follow(0, options?.resetCustom === true)
   }
 
   /** Bring the route in line with what was read last, without reading the list again. */
@@ -198,7 +215,7 @@ export class YunworkModels {
     this.failure = yunworkProblem(error)
   }
 
-  private async follow (attempt = 0): Promise<void> {
+  private async follow (attempt = 0, resetCustom = false): Promise<void> {
     if (!this.writes()) {
       await this.withdraw()
       return
@@ -206,9 +223,15 @@ export class YunworkModels {
     const record = await this.record()
     const { route: stored, revision } = this.storedView()
     let custom = record.custom
-    // A route we wrote that is no longer there was deleted in Settings → Models. Deleting is a clearer statement of
-    // intent than editing, so it takes the route out of our hands for good rather than being silently written back.
-    if (!custom && record.written !== undefined && (stored === undefined || fingerprint(stored) !== record.written)) {
+    if (resetCustom && custom) {
+      await this.saveRecord({ custom: false })
+      custom = false
+    } else if (
+      !custom
+      && !resetCustom
+      && record.written !== undefined
+      && (stored === undefined || (managedFingerprint(stored) !== record.written && fingerprint(stored) !== record.written))
+    ) {
       // Edited or deleted in Settings → Models: the route is the user's from now on.
       await this.saveRecord({ custom: true })
       custom = true
@@ -223,10 +246,13 @@ export class YunworkModels {
     }
     try {
       await this.writeRoute(planned, revision)
-      await this.saveRecord({ written: fingerprint(this.storedView().route ?? planned) })
+      await this.saveRecord({
+        custom: false,
+        written: managedFingerprint(this.storedView().route ?? planned),
+      })
     } catch (error) {
       if (!isConflict(error) || attempt + 1 >= MAX_CONFLICTS) throw error
-      await this.follow(attempt + 1)
+      await this.follow(attempt + 1, resetCustom)
     }
   }
 
@@ -262,5 +288,52 @@ export class YunworkModels {
     this.catalog = undefined
     this.origin = undefined
     this.failure = undefined
+  }
+}
+
+export interface LlmDiscoveryService {
+  discoverModels(
+    settingsNs: string,
+    request: { readonly provider?: string; readonly baseURL?: string },
+    signal?: AbortSignal,
+  ): Promise<Array<{ id: string; name?: string; inputModalities?: string[] }>>
+}
+
+function normalizeOriginUrl (raw: string | undefined): string {
+  if (!raw) return ''
+  return raw.trim().replace(/\/+$/, '').toLowerCase()
+}
+
+/**
+ * Intercepts DSH's `llm.discoverModels` for the managed `yunwork` provider so
+ * "获取可用模型" / "恢复默认模型" in Settings → Models routes through
+ * `GET /v1/modelsinfo?type=text` and resets `custom: false` instead of hitting `/v1/models`.
+ */
+export function installYunworkModelDiscovery (
+  llm: LlmDiscoveryService,
+  syncModels: () => Promise<void>,
+  readModels: () => Promise<readonly TextModel[]>,
+  apiBaseUrl: string | undefined,
+): () => void {
+  const original = llm.discoverModels.bind(llm)
+  const expectedBase = normalizeOriginUrl(apiBaseUrl)
+  llm.discoverModels = async (settingsNs, request, signal) => {
+    const isYunworkProvider = settingsNs === PI_AI_ENTRY && (
+      request.provider === ROUTE_ID
+      || (expectedBase !== '' && normalizeOriginUrl(request.baseURL) === expectedBase)
+    )
+    if (!isYunworkProvider) {
+      return await original(settingsNs, request, signal)
+    }
+    await syncModels()
+    const models = await readModels()
+    return models.map(model => ({
+      id: model.id,
+      ...(model.name ? { name: model.name } : {}),
+      ...(model.input ? { inputModalities: [...model.input] } : {}),
+    }))
+  }
+  return () => {
+    llm.discoverModels = original
   }
 }

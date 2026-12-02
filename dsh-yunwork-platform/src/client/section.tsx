@@ -281,6 +281,20 @@ export function YunworkAccountSection ({ t }: PropsLocale<'yunwork'>) {
     }
   }, [phase, load])
 
+  useEffect(() => {
+    void callHost(YUNWORK_ROUTES.refresh, { force: false, reason: 'settings' }).then(apply).catch(() => {})
+    const onFocus = (): void => {
+      if (document.visibilityState === 'hidden') return
+      void callHost(YUNWORK_ROUTES.refresh, { force: false, reason: 'focus' }).then(apply).catch(() => {})
+    }
+    window.addEventListener('focus', onFocus)
+    document.addEventListener('visibilitychange', onFocus)
+    return () => {
+      window.removeEventListener('focus', onFocus)
+      document.removeEventListener('visibilitychange', onFocus)
+    }
+  }, [apply])
+
   const act = useCallback(async (path: string, body: object = {}) => {
     setBusy(true)
     try {

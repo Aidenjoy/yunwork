@@ -178,12 +178,28 @@ interface Attempt {
   timer?: NodeJS.Timeout
 }
 
+export type ModelSyncReason = 'startup' | 'sign-in' | 'manual' | 'focus' | 'settings' | 'interval'
+
+const FOCUS_SYNC_COOLDOWN_MS = 15 * 60 * 1000
+const SETTINGS_SYNC_COOLDOWN_MS = 60 * 1000
+const BACKGROUND_SYNC_INTERVAL_MS = 30 * 60 * 1000
+
+function syncCooldownMs (reason: ModelSyncReason): number {
+  if (reason === 'settings') return SETTINGS_SYNC_COOLDOWN_MS
+  if (reason === 'focus' || reason === 'interval') return FOCUS_SYNC_COOLDOWN_MS
+  return 0
+}
+
 /** Sign-in, the stored grant, the key and the model route; every change runs in order through one queue. */
 export class YunworkAccount {
   private attempt: Attempt | undefined
   private queue: Promise<unknown> = Promise.resolve()
+
   private notice: YunworkProblem | undefined
   private readonly lifetime = new AbortController()
+  private syncInFlight: Promise<void> | undefined
+  private lastSyncedAt = 0
+  private syncTimer: ReturnType<typeof setInterval> | undefined
   readonly models: YunworkModels
 
   /**
@@ -205,16 +221,26 @@ export class YunworkAccount {
 
   /** Pick up a stored grant and check the model route in the background. */
   async start (): Promise<void> {
+    if (this.syncTimer === undefined) {
+      this.syncTimer = setInterval(() => {
+        void this.syncModels({ force: false, reason: 'interval' }).catch(() => {})
+      }, BACKGROUND_SYNC_INTERVAL_MS)
+      this.syncTimer.unref?.()
+    }
     const grant = await this.readGrant()
     if (grant === undefined) return
     if (this.expired(grant)) {
       this.notice = { code: 'session-ended' }
       return
     }
-    void this.refreshModels().catch(() => {})
+    void this.syncModels({ force: true, reason: 'startup' }).catch(() => {})
   }
 
   dispose (): void {
+    if (this.syncTimer !== undefined) {
+      clearInterval(this.syncTimer)
+      this.syncTimer = undefined
+    }
     this.lifetime.abort()
     this.endAttempt('cancelled')
     this.shell.dispose()
@@ -481,6 +507,7 @@ export class YunworkAccount {
       // signed in, the page says why the route is empty, and a refresh retries.
       try {
         await this.models.load(this.config.apiBaseUrl, token.language_api_key, signal)
+        this.lastSyncedAt = Date.now()
       } catch (error) {
         this.models.fail(error)
       }
@@ -496,19 +523,50 @@ export class YunworkAccount {
   }
 
   /** Read the model list again with the stored key and align the route with it. */
-  refresh (): Promise<void> {
-    return this.serial(() => this.refreshModels())
+  refresh (options?: { readonly force?: boolean; readonly reason?: ModelSyncReason }): Promise<void> {
+    return this.syncModels({
+      force: options?.force ?? true,
+      reason: options?.reason ?? 'manual',
+    })
   }
 
-  private async refreshModels (): Promise<void> {
+  /**
+   * Unified model catalog sync with single-flight deduplication, per-reason cooldowns,
+   * and failure preservation of existing routes.
+   */
+  syncModels (options: { readonly force?: boolean; readonly reason?: ModelSyncReason } = {}): Promise<void> {
+    const force = options.force === true
+    const reason: ModelSyncReason = options.reason ?? (force ? 'manual' : 'focus')
+    if (!force && this.lastSyncedAt > 0 && Date.now() - this.lastSyncedAt < syncCooldownMs(reason)) {
+      return Promise.resolve()
+    }
+    if (this.syncInFlight !== undefined) {
+      return this.syncInFlight
+    }
+    const run = this.serial(() => this.refreshModels(force, reason)).finally(() => {
+      if (this.syncInFlight === run) {
+        this.syncInFlight = undefined
+      }
+    })
+    this.syncInFlight = run
+    return run
+  }
+
+  private async refreshModels (force = true, reason: ModelSyncReason = 'manual'): Promise<void> {
     const key = await this.resolveLanguageKey()
-    if (key === undefined) throw new YunworkApiError('session-ended')
+    if (key === undefined) {
+      if (!force) return
+      throw new YunworkApiError('session-ended')
+    }
     try {
-      await this.models.load(this.config.apiBaseUrl, key, this.lifetime.signal)
+      await this.models.load(this.config.apiBaseUrl, key, this.lifetime.signal, {
+        resetCustom: reason === 'manual',
+      })
+      this.lastSyncedAt = Date.now()
       this.notice = undefined
     } catch (error) {
       this.models.fail(error)
-      throw error
+      if (force) throw error
     }
   }
 

@@ -1,6 +1,22 @@
 import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode } from 'react'
 import { vi } from 'vitest'
 
+// The restricted HTTP client honors HTTP(S)_PROXY from the ambient environment.
+// Clear it once so specs that mock the transport stay deterministic on machines
+// (or sandboxes) that export a proxy. Specs that need a proxy use vi.stubEnv.
+for (const key of [
+  'HTTP_PROXY',
+  'HTTPS_PROXY',
+  'ALL_PROXY',
+  'NO_PROXY',
+  'http_proxy',
+  'https_proxy',
+  'all_proxy',
+  'no_proxy',
+]) {
+  delete process.env[key]
+}
+
 function Icon(): ReactNode {
   return <span aria-hidden="true" />
 }

@@ -13,7 +13,7 @@ import { YUNWORK_ROUTES, type YunworkProblem, type YunworkReply } from './shared
 import { YunworkAccount } from './host/account.ts'
 import { collectDiagnostics } from './host/diagnostics.ts'
 import { YunworkConfigError, loadRuntimeConfig, type YunworkConfig } from './host/env-config.ts'
-import { PI_AI_ENTRY } from './host/models.ts'
+import { PI_AI_ENTRY, installYunworkModelDiscovery, type LlmDiscoveryService } from './host/models.ts'
 import { YunworkSettings } from './host/settings.ts'
 import { YunworkShell, desktopSignInShell } from './host/shell.ts'
 
@@ -136,7 +136,10 @@ function installYunworkAccount (ctx: Context, config: Config, settings: YunworkS
       [YUNWORK_ROUTES.signIn, 'POST', () => current.signIn()],
       [YUNWORK_ROUTES.cancel, 'POST', async (body) => { current.cancel(String(body.id ?? '')) }],
       [YUNWORK_ROUTES.signOut, 'POST', () => current.signOut()],
-      [YUNWORK_ROUTES.refresh, 'POST', () => current.refresh()],
+      [YUNWORK_ROUTES.refresh, 'POST', body => current.refresh({
+        ...(typeof body.force === 'boolean' ? { force: body.force } : {}),
+        ...(typeof body.reason === 'string' ? { reason: body.reason as 'startup' | 'sign-in' | 'manual' | 'focus' | 'settings' | 'interval' } : {}),
+      })],
       [YUNWORK_ROUTES.balance, 'GET', () => current.getBalance()],
       [YUNWORK_ROUTES.usageLogs, 'GET', (_body, request) => {
         const url = new URL(request.url)
@@ -169,5 +172,14 @@ function installYunworkAccount (ctx: Context, config: Config, settings: YunworkS
     for (const [path, method, run] of routes) {
       inner.connection.fetch.register({ path, methods: [method], requestBody: 'buffered', fetch: (request: Request) => act(request, body => run(body, request)) })
     }
+    (inner as unknown as { inject: (deps: string[], fn: (ctx: { llm: LlmDiscoveryService; on: (ev: string, cb: () => void) => void }) => void) => void }).inject(['llm'], (llmCtx) => {
+      const restoreDiscovery = installYunworkModelDiscovery(
+        llmCtx.llm,
+        () => current.syncModels({ force: true, reason: 'manual' }),
+        async () => (await current.models.view()).models,
+        config.apiBaseUrl.get(),
+      )
+      llmCtx.on('dispose', restoreDiscovery)
+    })
   })
 }

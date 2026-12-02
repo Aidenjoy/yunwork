@@ -756,6 +756,11 @@ button.dshMarketLauncher[data-wide='false'] {
   justify-content: center;
   padding: 24px;
   pointer-events: auto;
+  -webkit-app-region: no-drag;
+}
+
+html[data-platform='darwin'] .dshMarketOverlay {
+  padding: max(44px, env(safe-area-inset-top, 0px)) 24px 24px;
 }
 
 .dshMarketOverlayMask {
@@ -764,6 +769,7 @@ button.dshMarketLauncher[data-wide='false'] {
   border: 0;
   background: var(--dsw-alias-bg-mask-1);
   backdrop-filter: var(--dsw-mask-blur);
+  -webkit-app-region: no-drag;
 }
 
 .dshMarketOverlayPanel {
@@ -772,7 +778,8 @@ button.dshMarketLauncher[data-wide='false'] {
   display: flex;
   flex-direction: column;
   width: min(800px, 100%);
-  height: min(700px, 100%);
+  height: min(700px, calc(100vh - 80px));
+  max-height: calc(100vh - 80px);
   min-width: 0;
   min-height: 0;
   overflow: hidden;
@@ -780,12 +787,18 @@ button.dshMarketLauncher[data-wide='false'] {
   border-radius: 24px;
   background: var(--dsw-alias-bg-layer-2);
   box-shadow: var(--dsw-shadow-lv3);
+  -webkit-app-region: no-drag;
 }
 
 .dshMarketOverlayHeader {
   flex: none;
   padding: 20px 18px 14px 24px;
   border-bottom: 1px solid var(--dsw-alias-border-l1);
+  -webkit-app-region: no-drag;
+}
+
+.dshMarketOverlayHeader button {
+  -webkit-app-region: no-drag;
 }
 
 .dshMarketOverlayBody {

@@ -2,6 +2,7 @@ import dns from 'node:dns'
 import { isIP } from 'node:net'
 import http from 'node:http'
 import https from 'node:https'
+import tls from 'node:tls'
 import type { IncomingHttpHeaders, IncomingMessage } from 'node:http'
 import type { CatalogHttpClient, CatalogHttpRequestPolicy, CatalogHttpResponse } from '../contracts/types.js'
 import { probeYunworkMarketContract } from '../yunwork-contract.js'
@@ -201,6 +202,168 @@ function requestOnce(
   })
 }
 
+function isLoopbackHost(hostname: string): boolean {
+  const normalized = hostname.toLowerCase().replace(/^\[|\]$/g, '')
+  return normalized === 'localhost' || normalized === '127.0.0.1' || normalized === '::1'
+}
+
+function matchesNoProxy(hostname: string, noProxyRaw: string | undefined): boolean {
+  if (!noProxyRaw) return false
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '')
+  for (const rawEntry of noProxyRaw.split(',')) {
+    const entry = rawEntry.trim().toLowerCase().replace(/^\[|\]$/g, '')
+    if (!entry) continue
+    if (entry === '*') return true
+    const clean = entry.startsWith('.') ? entry.slice(1) : entry
+    if (host === clean || host.endsWith(`.${clean}`)) return true
+  }
+  return false
+}
+
+export function resolveProxyForUrl(
+  target: URL,
+  env: NodeJS.ProcessEnv = process.env,
+): URL | undefined {
+  if (isLoopbackHost(target.hostname)) return undefined
+  if (matchesNoProxy(target.hostname, env.NO_PROXY ?? env.no_proxy)) return undefined
+  const raw = target.protocol === 'https:'
+    ? (env.HTTPS_PROXY ?? env.https_proxy ?? env.ALL_PROXY ?? env.all_proxy)
+    : (env.HTTP_PROXY ?? env.http_proxy ?? env.ALL_PROXY ?? env.all_proxy)
+  if (!raw?.trim()) return undefined
+  try {
+    const parsed = new URL(raw.trim())
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed
+    }
+    // SOCKS proxies (e.g. ALL_PROXY=socks5://...) are not supported by raw HTTP CONNECT; fall back to direct.
+    return undefined
+  } catch {
+    return undefined
+  }
+}
+
+function proxyAuthHeader(proxyUrl: URL): string | undefined {
+  if (!proxyUrl.username && !proxyUrl.password) return undefined
+  const token = Buffer.from(`${decodeURIComponent(proxyUrl.username)}:${decodeURIComponent(proxyUrl.password)}`).toString('base64')
+  return `Basic ${token}`
+}
+
+function requestViaHttpProxy(
+  proxyUrl: URL,
+  targetUrl: URL,
+  signal: AbortSignal,
+  maxBodyBytes: number,
+): Promise<RestrictedHttpResponse> {
+  return new Promise((resolve, reject) => {
+    let settled = false
+    let firstByteTimer: NodeJS.Timeout | undefined
+    const finish = (callback: () => void) => {
+      if (settled) return
+      settled = true
+      if (firstByteTimer !== undefined) clearTimeout(firstByteTimer)
+      callback()
+    }
+    const auth = proxyAuthHeader(proxyUrl)
+    const proxyTransport = proxyUrl.protocol === 'https:' ? https : http
+
+    if (targetUrl.protocol === 'http:') {
+      const headers: Record<string, string> = {
+        accept: 'application/json',
+        'accept-encoding': 'identity',
+        'cache-control': 'no-store',
+        'user-agent': 'dsh-community-market/0.1',
+        host: targetUrl.host,
+      }
+      if (auth) headers['proxy-authorization'] = auth
+      const req = proxyTransport.request({
+        hostname: proxyUrl.hostname,
+        port: proxyUrl.port || (proxyUrl.protocol === 'https:' ? 443 : 80),
+        method: 'GET',
+        path: targetUrl.href,
+        headers,
+        signal,
+        timeout: CONNECT_TIMEOUT_MS,
+      }, response => {
+        if (firstByteTimer !== undefined) {
+          clearTimeout(firstByteTimer)
+          firstByteTimer = undefined
+        }
+        void readBody(response, maxBodyBytes).then(
+          body => finish(() => resolve({
+            statusCode: response.statusCode ?? 0,
+            headers: response.headers,
+            body,
+          })),
+          cause => finish(() => reject(cause)),
+        )
+      })
+      firstByteTimer = setTimeout(() => req.destroy(new CatalogNetworkError('timeout')), FIRST_BYTE_TIMEOUT_MS)
+      req.once('error', cause => finish(() => reject(cause)))
+      req.once('timeout', () => req.destroy(new CatalogNetworkError('timeout')))
+      req.end()
+      return
+    }
+
+    const targetPort = targetUrl.port || '443'
+    const connectHeaders: Record<string, string> = {
+      host: `${targetUrl.hostname}:${targetPort}`,
+    }
+    if (auth) connectHeaders['proxy-authorization'] = auth
+    const connectReq = proxyTransport.request({
+      hostname: proxyUrl.hostname,
+      port: proxyUrl.port || (proxyUrl.protocol === 'https:' ? 443 : 80),
+      method: 'CONNECT',
+      path: `${targetUrl.hostname}:${targetPort}`,
+      headers: connectHeaders,
+      signal,
+      timeout: CONNECT_TIMEOUT_MS,
+    })
+    connectReq.once('connect', (res, socket) => {
+      if (res.statusCode !== 200) {
+        socket.destroy()
+        finish(() => reject(new CatalogNetworkError('http')))
+        return
+      }
+      const tlsSocket = tls.connect({
+        socket,
+        servername: targetUrl.hostname,
+      })
+      const req = https.request(targetUrl, {
+        method: 'GET',
+        headers: {
+          accept: 'application/json',
+          'accept-encoding': 'identity',
+          'cache-control': 'no-store',
+          'user-agent': 'dsh-community-market/0.1',
+        },
+        createConnection: () => tlsSocket,
+        signal,
+        timeout: CONNECT_TIMEOUT_MS,
+      }, response => {
+        if (firstByteTimer !== undefined) {
+          clearTimeout(firstByteTimer)
+          firstByteTimer = undefined
+        }
+        void readBody(response, maxBodyBytes).then(
+          body => finish(() => resolve({
+            statusCode: response.statusCode ?? 0,
+            headers: response.headers,
+            body,
+          })),
+          cause => finish(() => reject(cause)),
+        )
+      })
+      firstByteTimer = setTimeout(() => req.destroy(new CatalogNetworkError('timeout')), FIRST_BYTE_TIMEOUT_MS)
+      req.once('error', cause => finish(() => reject(cause)))
+      req.once('timeout', () => req.destroy(new CatalogNetworkError('timeout')))
+      req.end()
+    })
+    connectReq.once('error', cause => finish(() => reject(cause)))
+    connectReq.once('timeout', () => connectReq.destroy(new CatalogNetworkError('timeout')))
+    connectReq.end()
+  })
+}
+
 async function fetchJson(
   start: string,
   signal: AbortSignal,
@@ -214,9 +377,15 @@ async function fetchJson(
   const url = validateUrl(start, insecureOrigin)
   if (allowedOrigin !== undefined && url.origin !== allowedOrigin) throw new CatalogNetworkError('redirect')
   if (redirectCount > MAX_REDIRECTS) throw new CatalogNetworkError('redirect')
-  const pinned = await resolveAddress(url.hostname, url.origin)
-  if (signal.aborted) throw new CatalogNetworkError('timeout')
-  const response = await request(url, signal, pinned)
+  const proxyUrl = resolveProxyForUrl(url)
+  let response: RestrictedHttpResponse
+  if (proxyUrl !== undefined) {
+    response = await requestViaHttpProxy(proxyUrl, url, signal, MAX_BODY_BYTES)
+  } else {
+    const pinned = await resolveAddress(url.hostname, url.origin)
+    if (signal.aborted) throw new CatalogNetworkError('timeout')
+    response = await request(url, signal, pinned)
+  }
   const status = response.statusCode
   if (status >= 300 && status < 400) {
     const location = response.headers.location
