@@ -138,8 +138,10 @@ grep -rl 'node:fs' lib/native-ui | wc -l                                        
 |---|---|---|
 | `yunwork:dev` | `run.mjs dev` → `dev:yunwork` | 去掉 `market:prepare`：它跟随 npm latest，dshmarket 1.80.2 出现过「manifest 已发、tarball 404」的窗口，会让整条命令第一步就失败 |
 | `yunwork:build` | `run.mjs build` → `package:dir:yunwork` | 同上 |
-| `yunwork:dist` | `run.mjs dist` → `dist:win:yunwork` / `dist:mac:yunwork` | 同上；`--verify-release` 仍保留，见已知限制第 1 条 |
+| `yunwork:dist` | `run.mjs dist` → Windows 使用 `dist:win:yunwork`；macOS 使用 `dist:mac:yunwork`（签名发布）或 `dist:mac-smoke:yunwork`（内部测试） | 使用品牌生产配置 |
 | `yunwork:dev:prod` / `yunwork:check` | 直连 run.mjs / 两项校验 | — |
+
+macOS 不使用 Apple Team ID 时，可执行 `CSC_IDENTITY_AUTO_DISCOVERY=false DSH_MAC_SMOKE_ARCH=arm64 corepack yarn yunwork:dist`。将 `arm64` 换成 `x64` 可构建 Intel 版（在 Apple Silicon 上需要 Rosetta）。两次构建使用同一个 `dsh-desktop-next/dist/mac-smoke/` 输出目录，第二次构建前请先移出第一个 DMG。测试包没有 Developer ID 签名和 Apple 公证，不用于正式发布。
 
 ## sync fork 复核步骤
 
