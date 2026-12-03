@@ -243,18 +243,88 @@ function YunworkSettingsLauncher ({ wide, settingsShortcut, openSettings, t }: P
     </button>
   )
 
-  const updateToast = updateNotice.shouldShowToast && updateNotice.latestVersion !== undefined ? (
-    <div className="yw-updateToast" role="status" aria-live="polite">
-      <span>发现新版本 v{updateNotice.latestVersion}</span>
-      <span className="yw-updateToastActions">
-        <button type="button" className="yw-updateToastBtn" onClick={() => { updateNotice.triggerUpdate() }}>
-          {updateNotice.phase === 'ready' ? '安装并重启' : '立即更新'}
-        </button>
-        <button type="button" className="yw-updateToastClose" aria-label="关闭更新提示" onClick={() => { updateNotice.dismissToast() }}>
-          ×
-        </button>
-      </span>
+  const isMac = typeof document !== 'undefined' && document.documentElement.dataset.platform === 'darwin'
+  const readyLabel = isMac ? '打开安装包' : '立即安装并重启'
+  const versionBadge = updateNotice.latestVersion !== undefined
+    ? (updateNotice.currentVersion ? `v${updateNotice.currentVersion} → v${updateNotice.latestVersion}` : `v${updateNotice.latestVersion}`)
+    : undefined
+
+  const updateToast = updateNotice.showModal ? (
+    <div className="yw-updateBackdrop" role="dialog" aria-modal="true" aria-label="发现新版本" style={{ WebkitAppRegion: 'no-drag' } as Record<string, unknown>}>
+      <div className="yw-updateModal" style={{ WebkitAppRegion: 'no-drag' } as Record<string, unknown>}>
+        <div className="yw-updateModalHeader">
+          <span className="yw-updateIcon" aria-hidden="true">
+            <IconRefreshOutlineRegular size={20} />
+          </span>
+          <div>
+            <h2 className="yw-updateTitle">发现新版本</h2>
+            {versionBadge !== undefined ? <span className="yw-updateVersionBadge">{versionBadge}</span> : null}
+          </div>
+        </div>
+
+        {updateNotice.notes !== undefined ? (
+          <div className="yw-updateNotes">{updateNotice.notes}</div>
+        ) : null}
+
+        {updateNotice.busy ? (
+          <div className="yw-updateProgressWrap" role="status" aria-live="polite">
+            <span>
+              {updateNotice.phase === 'checking'
+                ? '正在检查更新…'
+                : updateNotice.phase === 'downloading'
+                  ? `正在下载更新${updateNotice.progressPercent !== undefined ? `（${updateNotice.progressPercent}%）` : '…'}`
+                  : '正在校验安装包…'}
+            </span>
+            <div className="yw-updateProgressTrack">
+              <div
+                className={updateNotice.progressPercent !== undefined ? 'yw-updateProgressBar' : 'yw-updateProgressBar yw-updateProgressBarIndeterminate'}
+                style={updateNotice.progressPercent !== undefined ? { width: `${updateNotice.progressPercent}%` } : undefined}
+              />
+            </div>
+          </div>
+        ) : null}
+
+        {updateNotice.errorMessage !== undefined ? (
+          <div className="yw-updateErrorBox" role="alert">{updateNotice.errorMessage}</div>
+        ) : null}
+
+        <div className="yw-updateActions">
+          <button
+            type="button"
+            className="yw-updateSecondaryBtn"
+            style={{ WebkitAppRegion: 'no-drag' } as Record<string, unknown>}
+            onClick={() => { updateNotice.dismissToast() }}
+          >
+            稍后提醒
+          </button>
+          <button
+            type="button"
+            className="yw-updatePrimaryBtn"
+            disabled={updateNotice.busy}
+            style={{ WebkitAppRegion: 'no-drag' } as Record<string, unknown>}
+            onClick={() => { updateNotice.triggerUpdate() }}
+          >
+            {updateNotice.phase === 'ready'
+              ? readyLabel
+              : updateNotice.busy
+                ? '处理中…'
+                : updateNotice.phase === 'error'
+                  ? '重试更新'
+                  : '立即更新'}
+          </button>
+        </div>
+      </div>
     </div>
+  ) : updateNotice.showPill && updateNotice.latestVersion !== undefined ? (
+    <button
+      type="button"
+      className="yw-updatePill"
+      style={{ WebkitAppRegion: 'no-drag' } as Record<string, unknown>}
+      onClick={() => { updateNotice.reopenModal() }}
+    >
+      <span className="yw-updatePillDot" aria-hidden="true" />
+      <span>更新 v{updateNotice.latestVersion}</span>
+    </button>
   ) : null
 
   if (account !== undefined) {

@@ -27,10 +27,15 @@ const DEFAULT_BASE = 'master'
 const QUOTA = {
   "dsh-desktop-next/cordis.patch.yml": { added: 25, removed: 0 },
   "dsh-desktop-next/package.json": { added: 3, removed: 1 },
+  "dsh-desktop-next/scripts/mac-application.ts": { added: 29, removed: 0 },
   "dsh-desktop-next/scripts/package.ts": { added: 56, removed: 7 },
+  "dsh-desktop-next/scripts/packaged-host-smoke.mjs": { added: 3, removed: 0 },
   "dsh-desktop-next/scripts/packaged-payload.ts": { added: 1, removed: 1 },
   "dsh-desktop-next/scripts/prepare-payload.ts": { added: 14, removed: 1 },
   "dsh-desktop-next/scripts/verify-fuses.ts": { added: 5, removed: 4 },
+  "dsh-desktop-next/scripts/verify-mac-entitlements.ts": { added: 2, removed: 2 },
+  "dsh-desktop-next/scripts/verify-mac-release.ts": { added: 2, removed: 1 },
+  "dsh-desktop-next/scripts/verify-mac-runtime.ts": { added: 6, removed: 3 },
   "dsh-desktop-next/scripts/verify-packaged.ts": { added: 4, removed: 3 },
   "dsh-desktop-next/scripts/verify-win-installer.ts": { added: 17, removed: 10 },
   "dsh-desktop-next/src/app-downloads.ts": { added: 2, removed: 1 },
@@ -58,6 +63,7 @@ const QUOTA = {
   "dsh-desktop-next/src/native-ui/main.tsx": { added: 5, removed: 2 },
   "dsh-desktop-next/src/native-ui/onboarding.tsx": { added: 32, removed: 16 },
   "dsh-desktop-next/src/notifications.ts": { added: 3, removed: 2 },
+  "dsh-desktop-next/src/profiles.ts": { added: 2, removed: 1 },
   "dsh-desktop-next/src/program-directory.ts": { added: 7, removed: 6 },
   "dsh-desktop-next/src/runtime-tree.ts": { added: 2, removed: 1 },
   "dsh-desktop-next/src/sandbox-launch.ts": { added: 19, removed: 18 },
@@ -65,7 +71,9 @@ const QUOTA = {
   "dsh-desktop-next/src/update-state.ts": { added: 6, removed: 0 },
   "dsh-desktop-next/src/updates.ts": { added: 76, removed: 16 },
   "dsh-desktop-next/src/yunwork-updates.ts": { added: 249, removed: 0 },
+  "dsh-desktop-next/tests/package-targets.spec.ts": { added: 2, removed: 2 },
   "dsh-desktop-next/tests/update-installer.spec.ts": { added: 64, removed: 55 },
+  "dsh-desktop-next/tests/verify-mac-release.spec.ts": { added: 58, removed: 2 },
   "dsh-desktop-next/tests/yunwork-updates.spec.ts": { added: 344, removed: 0 },
   "yarn.lock": { added: 33, removed: 1 },
 }
@@ -74,6 +82,7 @@ const QUOTA = {
 const BINARY_ALLOWANCE = new Set([
   'vendor/yundashi/yundashi-dsh-yunwork-platform-0.1.0-desktop.2a01f848dfc2.tgz',
   'vendor/yundashi/agents-anywhere-dsh-bridge-next-2.2.1-desktop.cefb8a7c734fa.r08887e32.tgz',
+  'vendor/yundashi/agents-anywhere-dsh-bridge-next-2.3.0-desktop.worktree.r2385a0de.tgz',
 ])
 
 /** Paths this layer owns: everything else in the diff belongs to the third layer or to upstream. */

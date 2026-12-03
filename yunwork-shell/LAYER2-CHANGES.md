@@ -63,6 +63,15 @@
 |---|---|---|---|---|
 | `scripts/prepare-payload.ts` | +14 / −1 | 条件追加一条复制项 | 运行时契约必须随 payload 进 `app.asar`：CLI 无法往 `extraResources` 这个数组里追加（见下），而 payload 的复制清单是唯一能带文件进包的位置。文件不存在时清单与改动前一致 | `shellEntries()` 只在 `yunwork-runtime.json` 存在时追加它 |
 | `scripts/package.ts` | +56 / −7 | 读一个 env 指向的 JSON，追加标量配置；构建版本校验放宽到任意 SemVer 正式版 | 安装包名、快捷方式、bundle id、产物文件名只能通过 electron-builder 的标量配置覆盖；`DSH_NEXT_BUILD_VERSION` 现在也承载云大师自己的版本号（`2.1.0`） | 未设 `YUNWORK_BRAND_CONFIG` 时 `brandFlags()` 返回空数组；四段号与前导零仍被拒绝 |
+| `scripts/mac-application.ts` | +29 / −0 | macOS 应用包构建/签名辅助 | 适配云大师 macOS 打包产物校验 | 仅扩展 macOS 应用校验 |
+| `scripts/packaged-host-smoke.mjs` | +3 / −0 | 打包宿主冒烟脚本 | 适配云大师打包后的 Host 启动校验 | 冒烟校验项 |
+| `scripts/verify-mac-entitlements.ts` | +2 / −2 | macOS entitlements 校验 | 适配品牌化 bundle id 与权限校验 | 仅校验权限声明 |
+| `scripts/verify-mac-release.ts` | +2 / −1 | macOS 发布校验 | 适配云大师 macOS 发布包结构 | 仅校验发布产物 |
+| `scripts/verify-mac-runtime.ts` | +6 / −3 | macOS 运行时校验 | 适配云大师 macOS 运行时布局 | 仅校验运行时布局 |
+| `src/profiles.ts` | +2 / −1 | Profile 默认配置 | 适配 `dsh-bridge-next` 2.3.0 与云大师资源配置 | 核对 `profiles.ts` 改动 |
+| `tests/package-targets.spec.ts` | +2 / −2 | 打包目标单测 | 同步 macOS 打包目标断言 | 运行单测 |
+| `tests/verify-mac-release.spec.ts` | +58 / −2 | macOS 发布校验单测 | 同步 macOS 发布校验断言 | 运行单测 |
+| `vendor/yundashi/agents-anywhere-dsh-bridge-next-2.3.0-desktop.worktree.r2385a0de.tgz` | 二进制 | 预构建产物 | `yun` 分支合入的 `dsh-bridge-next` 2.3.0 升级包 | 与 `dsh-desktop-next/package.json` 一致 |
 
 **`extraResources` 此路不通（实测，别再试）**：`--config.extraResources[0].from=x` 被 yargs 解析成键名 `extraResources[0]`；`--config.extraResources.0.from=x` 解析成 `{"extraResources":{"0":{…}}}`；而 `builder-util-runtime` 的 `deepAssign` 不会把它并进数组。三条结果都是对象，schema 拒绝。契约改走 payload 之后，这个限制不再影响品牌落地。
 

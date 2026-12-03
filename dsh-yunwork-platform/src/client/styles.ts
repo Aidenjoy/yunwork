@@ -276,10 +276,28 @@ export function installYunworkStyles (ctx: Context): void {
 .yw-trigger { position: relative; }
 .yw-updateDot { position: absolute; top: 6px; right: 6px; width: 7px; height: 7px; border-radius: 50%; background: #e5484d; pointer-events: none; }
 .yw-updateBadge { font-size: 11px; line-height: 16px; padding: 1px 6px; border-radius: 999px; background: rgba(229, 72, 77, 0.12); color: #e5484d; font-weight: 500; white-space: nowrap; }
-.yw-updateToast { position: fixed; right: 16px; bottom: 16px; z-index: 1000; display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: var(--dsw-radius-md, 10px); border: 0.5px solid var(--dsw-alias-border-l3, rgba(0, 0, 0, 0.14)); background: var(--dsw-alias-bg-elevated, #fff); color: var(--dsw-alias-label-primary, #111); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14); font-size: 13px; }
-.yw-updateToastActions { display: inline-flex; align-items: center; gap: 6px; }
-.yw-updateToastBtn { border: 0; border-radius: 6px; padding: 4px 10px; font-size: 12px; font-weight: 500; cursor: pointer; background: var(--dsw-alias-button-primary-fill, #111); color: var(--dsw-alias-label-primary-foreground, #fff); }
-.yw-updateToastClose { border: 0; background: transparent; color: var(--dsw-alias-label-tertiary, #666); cursor: pointer; padding: 2px 6px; font-size: 14px; line-height: 1; }
+.yw-updateBackdrop { position: fixed; inset: 0; z-index: 1200; display: flex; align-items: center; justify-content: center; padding: 24px; background: var(--dsw-alias-bg-mask-1, rgba(0, 0, 0, 0.48)); backdrop-filter: blur(4px); pointer-events: auto; -webkit-app-region: no-drag; }
+.yw-updateModal { width: 100%; max-width: 420px; display: flex; flex-direction: column; gap: 14px; padding: 20px; border-radius: var(--dsw-radius-lg, 14px); border: 1.5px solid var(--dsw-alias-brand-primary, #2D97D3); background: var(--dsw-alias-bg-elevated, var(--dsw-alias-bg-l1, #ffffff)); color: var(--dsw-alias-label-primary, #1f2329); box-shadow: 0 20px 48px rgba(0, 0, 0, 0.28); pointer-events: auto; -webkit-app-region: no-drag; }
+.yw-updateModalHeader { display: flex; align-items: center; gap: 12px; }
+.yw-updateIcon { width: 40px; height: 40px; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; background: var(--dsw-alias-brand-primary, #2D97D3); color: #ffffff; }
+.yw-updateTitle { margin: 0; font-size: 17px; font-weight: 600; line-height: 24px; color: var(--dsw-alias-label-primary, inherit); }
+.yw-updateVersionBadge { display: inline-flex; align-items: center; margin-top: 4px; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 500; background: rgba(45, 151, 211, 0.14); color: var(--dsw-alias-brand-primary, #2D97D3); }
+.yw-updateNotes { max-height: 120px; overflow-y: auto; padding: 10px 12px; border-radius: 8px; background: var(--dsw-alias-bg-l2, rgba(0, 0, 0, 0.04)); font-size: 13px; line-height: 1.55; white-space: pre-wrap; color: var(--dsw-alias-label-secondary, #555); }
+.yw-updateProgressWrap { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--dsw-alias-label-secondary, #555); }
+.yw-updateProgressTrack { width: 100%; height: 6px; border-radius: 999px; background: var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.1)); overflow: hidden; }
+.yw-updateProgressBar { height: 100%; border-radius: 999px; background: var(--dsw-alias-brand-primary, #2D97D3); transition: width 0.2s ease; }
+.yw-updateProgressBarIndeterminate { width: 45%; animation: yw-indeterminate 1.2s ease-in-out infinite; }
+@keyframes yw-indeterminate { 0% { transform: translateX(-100%); } 100% { transform: translateX(260%); } }
+.yw-updateErrorBox { padding: 10px 12px; border-radius: 8px; border: 1px solid rgba(229, 72, 77, 0.35); background: rgba(229, 72, 77, 0.1); font-size: 12px; line-height: 1.5; color: var(--dsw-alias-state-danger-primary, #c0392b); }
+.yw-updateActions { display: flex; align-items: center; justify-content: flex-end; gap: 10px; -webkit-app-region: no-drag; }
+.yw-updatePrimaryBtn { border: 0; border-radius: 8px; padding: 8px 16px; font-size: 13px; font-weight: 600; cursor: pointer; background: var(--dsw-alias-brand-primary, #2D97D3); color: #ffffff; -webkit-app-region: no-drag; }
+.yw-updatePrimaryBtn:hover:not(:disabled) { filter: brightness(1.06); }
+.yw-updatePrimaryBtn:disabled { opacity: 0.6; cursor: default; }
+.yw-updateSecondaryBtn { border: 1px solid var(--dsw-alias-border-l3, rgba(0, 0, 0, 0.16)); border-radius: 8px; padding: 8px 14px; font-size: 13px; font-weight: 500; cursor: pointer; background: transparent; color: var(--dsw-alias-label-secondary, inherit); -webkit-app-region: no-drag; }
+.yw-updateSecondaryBtn:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover, rgba(0, 0, 0, 0.05)); }
+.yw-updatePill { position: fixed; right: 20px; bottom: 20px; z-index: 1200; display: inline-flex; align-items: center; gap: 8px; padding: 8px 14px; border: 0; border-radius: 999px; background: var(--dsw-alias-button-primary-fill, #181a1f); color: var(--dsw-alias-label-primary-foreground, #ffffff); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.24); font-size: 13px; font-weight: 500; cursor: pointer; pointer-events: auto; -webkit-app-region: no-drag; }
+.yw-updatePill:hover { filter: brightness(1.1); }
+.yw-updatePillDot { width: 8px; height: 8px; border-radius: 50%; background: #e5484d; flex-shrink: 0; }
 `
     return () => {
       style?.remove()
