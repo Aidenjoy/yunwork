@@ -35,9 +35,9 @@ const COMMANDS = {
   dev: { script: () => 'dev:yunwork', summary: 'run the desktop against the workspace sources' },
   build: { script: () => 'package:dir:yunwork', summary: 'package an unpacked application directory' },
   dist: {
-    script: platform => {
+    script: (platform, macUnsigned) => {
       if (platform === 'win32') return 'dist:win:yunwork'
-      if (platform === 'darwin') return 'dist:mac:yunwork'
+      if (platform === 'darwin') return macUnsigned ? 'dist:mac-smoke:yunwork' : 'dist:mac:yunwork'
       return undefined
     },
     summary: 'build the installable artifact for this platform',
@@ -180,7 +180,10 @@ async function main (argv) {
     process.stderr.write(`run: unknown command "${options.command}". Expected one of: ${Object.keys(COMMANDS).join(', ')}\n`)
     return 1
   }
-  const script = entry.script(process.platform)
+  const packaging = options.command !== 'dev'
+  const macUnsigned = packaging && process.platform === 'darwin'
+    && (process.env.CSC_IDENTITY_AUTO_DISCOVERY === 'false' || (!process.env.CSC_LINK && !process.env.CSC_NAME))
+  const script = entry.script(process.platform, macUnsigned)
   if (script === undefined) {
     process.stderr.write(`run: "${options.command}" is not supported on ${process.platform} yet\n`)
     return 1
@@ -200,7 +203,6 @@ async function main (argv) {
 
   // Packaging asks the desktop for our name, our bundle id and our artifact names. The flags themselves live in the
   // base's `scripts/package.ts`, which adds them only when this variable points at a readable file.
-  const packaging = options.command !== 'dev'
   if (packaging) {
     delete environment.YUNWORK_RUNTIME
     delete environment.DSH_DESKTOP_NEXT_HOME
@@ -209,12 +211,10 @@ async function main (argv) {
     environment.YUNWORK_RUNTIME = runtimePath
   }
   const brandConfigPath = join(dirname(runtimePath), 'electron-builder-brand.json')
-  const macUnsigned = packaging && process.platform === 'darwin'
-    && !environment.CSC_LINK && !environment.CSC_NAME
   if (packaging) {
     if (macUnsigned) {
       environment.CSC_IDENTITY_AUTO_DISCOVERY = 'false'
-      process.stdout.write('run: macOS 未检测到 Apple 签名凭据（CSC_LINK/CSC_NAME），当前将构建未签名测试包（hardenedRuntime=false）\n')
+      process.stdout.write('run: macOS 将构建测试包，跳过 Developer ID 签名和 Apple 公证（hardenedRuntime=false）\n')
     }
     writeFileSync(brandConfigPath, `${JSON.stringify({
       productName: runtime.productName,

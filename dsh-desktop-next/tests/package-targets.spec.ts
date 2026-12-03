@@ -84,7 +84,7 @@ describe('macOS smoke verification', () => {
     const options = nextMacVerification(false, '/repo/dist/mac-smoke', { DSH_MAC_SMOKE_ARCH: 'arm64', DSH_MAC_SMOKE_TARGET: 'dir' },
       (command, args) => { commands.push([command, ...args]) })
     const app = join('/repo/dist/mac-smoke', 'mac-arm64', 'DSH NEXT.app')
-    expect(verifyMacRelease({ ...options, verifyRuntime: () => undefined }).appPath).toBe(app)
+    expect(verifyMacRelease({ ...options, executablePath: app => join(app, 'Contents', 'MacOS', 'DSH NEXT'), verifyRuntime: () => undefined }).appPath).toBe(app)
     expect(commands.map(([command]) => command)).not.toContain('hdiutil')
     expect(commands).toContainEqual(['lipo', join(app, 'Contents', 'MacOS', 'DSH NEXT'), '-verify_arch', 'arm64'])
     expect(commands).not.toContainEqual(['lipo', join(app, 'Contents', 'MacOS', 'DSH NEXT'), '-verify_arch', 'x86_64'])
@@ -97,7 +97,7 @@ describe('macOS smoke verification', () => {
       writeFileSync(join(dist, 'smoke.dmg'), '')
       const commands: Command[] = []
       const options = nextMacVerification(false, dist, { DSH_MAC_SMOKE_ARCH: 'arm64' }, (command, args) => { commands.push([command, ...args]) })
-      verifyMacRelease({ ...options, verifyRuntime: () => undefined })
+      verifyMacRelease({ ...options, executablePath: app => join(app, 'Contents', 'MacOS', 'DSH NEXT'), verifyRuntime: () => undefined })
       expect(commands[0]?.slice(0, 3)).toEqual(['hdiutil', 'attach', join(dist, 'smoke.dmg')])
       expect(commands.at(-1)?.slice(0, 2)).toEqual(['hdiutil', 'detach'])
       expect(nextMacVerification(true, dist, { DSH_MAC_SMOKE_TARGET: 'dir' }).listDmgs(dist)).toEqual([join(dist, 'smoke.dmg')])

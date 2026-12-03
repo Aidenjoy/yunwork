@@ -1,7 +1,9 @@
 /** Check the bundled interpreter payloads inside a mounted Next application. */
 import { spawnSync } from 'node:child_process'
-import { basename, join, resolve } from 'node:path'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
 import { workspaceDependencyPaths } from '@deepseek-ai/dsh-tool-workspace-dependencies'
+import { macExecutablePath } from './mac-application.ts'
 import { machOArchitectures } from './primary-runtime.ts'
 import type { MacPackageCpu } from './mac-runtime.ts'
 import { archivedPayload, verifyUpdaterManifestShim } from './packaged-payload.ts'
@@ -14,7 +16,8 @@ const desktopRoot = resolve(import.meta.dirname, '..')
 export type RunCommand = (command: string, args: readonly string[]) => string
 
 const runCommand: RunCommand = (command, args) => {
-  const result = spawnSync(command, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 120_000 })
+  // Inspect the shipped tools outside the source workspace: its Yarn policy must not reject bundled pnpm.
+  const result = spawnSync(command, args, { cwd: tmpdir(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 120_000 })
   if (result.error !== undefined) throw result.error
   if (result.status !== 0) throw new Error(`${command} ${args.join(' ')} ${result.signal ?? `exited with ${String(result.status)}`}: ${`${result.stdout}${result.stderr}`.trim()}`)
   return `${result.stdout}${result.stderr}`
@@ -39,7 +42,7 @@ export function verifyNextMacRuntime(
   readEntitlements: (file: string) => Record<string, unknown> = readSignedEntitlements,
 ): void {
   const expected = [...cpus].sort().join(',')
-  const executable = join(appPath, 'Contents', 'MacOS', basename(appPath, '.app'))
+  const executable = macExecutablePath(appPath)
   const slices = machOArchitectures(executable)
   if ([...slices].sort().join(',') !== expected) throw new Error(`Next package: ${executable} runs on ${slices.join('/') || 'no known CPU'}, not ${expected}`)
   const resources = join(appPath, 'Contents', 'Resources')

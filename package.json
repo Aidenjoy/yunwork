@@ -1520,7 +1520,7 @@
     "@deepseek-ai/dsh-wecom@npm:0.2.3-alpha.2": "file:vendor/dsh-runtime/0.2.3-alpha.2/deepseek-ai-dsh-wecom-0.2.3-alpha.2.tgz",
     "@deepseek-ai/dsh-wecom@npm:^0.2.3-alpha.2": "file:vendor/dsh-runtime/0.2.3-alpha.2/deepseek-ai-dsh-wecom-0.2.3-alpha.2.tgz",
     "dshmarket@npm:1.80.0": "patch:dshmarket@npm%3A1.80.0#./.yarn/patches/dshmarket-desktop.patch",
-    "dsh-desktop-next/@agents-anywhere/dsh-bridge-next": "file:vendor/yundashi/agents-anywhere-dsh-bridge-next-2.2.1-desktop.cefb8a7c734fa.r08887e32.tgz"
+    "dsh-desktop-next/@agents-anywhere/dsh-bridge-next": "file:vendor/yundashi/agents-anywhere-dsh-bridge-next-2.3.0-desktop.worktree.r2385a0de.tgz"
   },
   "dependenciesMeta": {
     "@deepseek-ai/dsh-subprocess-local": {
@@ -1609,6 +1609,7 @@
     "package:dir:yunwork": "yarn workspace dsh-community-market build && yarn workspace dsh-desktop-next package:dir",
     "dist:mac:next": "yarn market:prepare && yarn aa:prepare-release && yarn workspace dsh-community-market build && yarn workspace dsh-desktop-next dist:mac",
     "dist:mac:yunwork": "yarn workspace dsh-community-market build && yarn workspace dsh-desktop-next dist:mac",
+    "dist:mac-smoke:yunwork": "yarn workspace dsh-desktop-next dist:mac-smoke",
     "dist:mac-smoke:next": "yarn market:prepare && yarn aa:prepare-release && yarn workspace dsh-community-market build && yarn workspace dsh-desktop-next dist:mac-smoke",
     "dist:win:next": "yarn market:prepare && yarn aa:prepare-release && yarn aa:prepare-release --verify-release && yarn workspace dsh-community-market build && yarn workspace dsh-desktop-next dist:win",
     "dist:win:yunwork": "yarn workspace dsh-community-market build && yarn workspace dsh-desktop-next dist:win",

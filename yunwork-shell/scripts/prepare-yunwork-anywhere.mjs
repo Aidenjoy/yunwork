@@ -6,7 +6,7 @@
  */
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 
 const SHELL_ROOT = resolve(import.meta.dirname, '..')
@@ -66,15 +66,18 @@ function main (argv) {
   const pkg = JSON.parse(readFileSync(join(bridgeDir, 'package.json'), 'utf8'))
   const filename = `agents-anywhere-dsh-bridge-next-${pkg.version}-desktop.c${shortCommit}.r${sha256.slice(0, 8)}.tgz`
 
+  const provenancePath = join(VENDOR_DIR, 'anywhere-provenance.json')
+  const previous = JSON.parse(readFileSync(provenancePath, 'utf8')).filename
+  const manifests = ['package.json', 'dsh-desktop-next/package.json'].map(file => {
+    const path = join(REPOSITORY_ROOT, file)
+    const content = readFileSync(path, 'utf8')
+    if (typeof previous !== 'string' || !content.includes(previous)) throw new Error(`Missing pinned Bridge in ${file}`)
+    return [path, content.replaceAll(previous, filename)]
+  })
   mkdirSync(VENDOR_DIR, { recursive: true })
-  for (const existing of readdirSync(VENDOR_DIR)) {
-    if (existing.startsWith('agents-anywhere-dsh-bridge-next-') && existing.endsWith('.tgz')) {
-      rmSync(join(VENDOR_DIR, existing), { force: true })
-    }
-  }
-
   const dest = join(VENDOR_DIR, filename)
   renameSync(join(bridgeDir, packed), dest)
+  for (const [path, content] of manifests) writeFileSync(path, content, 'utf8')
 
   const provenance = {
     repository: 'yuncontrol',
@@ -85,7 +88,7 @@ function main (argv) {
     runtimePackage: pkg.name,
     version: pkg.version,
   }
-  writeFileSync(join(VENDOR_DIR, 'anywhere-provenance.json'), `${JSON.stringify(provenance, null, 2)}\n`, 'utf8')
+  writeFileSync(provenancePath, `${JSON.stringify(provenance, null, 2)}\n`, 'utf8')
   process.stdout.write(`prepare-yunwork-anywhere: wrote ${dest}\n`)
 }
 

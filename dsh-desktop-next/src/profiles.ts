@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { getDshRuntimeVersion, initProfile, loadOverlayPatches, loadProfileDirectory, readProfilePatches, sanitizeProfile, type Profile, type ProfileContext, type ProfilePnpmInvocation } from '@deepseek-ai/dsh-app-boot'
 import { withFileLock } from '@deepseek-ai/dsh-atomic-write'
 import { atomicJson, atomicText, readPrivateFile, removePrivateFileBom } from './private-files.ts'
+import { brand } from './brand.ts'
 import { NextRecovery } from './recovery.ts'
 import { DEFAULT_PROFILE } from './desktop-contract.ts'
 import { computerUsePatch } from './profile-computer-use.ts'
@@ -28,7 +29,7 @@ export const OFFICIAL_MARKET_PACKAGE = '@deepseek-ai/dsh-experimental-plugin-mar
 /** Legacy shell shape, now projected from the standard Profile bundle selection. */
 export interface Features { remoteControl: boolean; market: boolean; dshMarket?: boolean; officialMarket?: boolean }
 export interface OnboardingChoices { features: Features; computerUse: boolean }
-export const DEFAULT_FEATURES: Readonly<Features> = { remoteControl: false, market: false }
+export const DEFAULT_FEATURES: Readonly<Features> = { remoteControl: brand.appId === 'com.yundashi.agent', market: false }
 
 interface ProfileManifest {
   dsh: {

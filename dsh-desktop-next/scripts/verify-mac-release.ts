@@ -6,6 +6,7 @@ import { basename, join, resolve } from 'node:path'
 import { macSmokeArchitecture } from '../../dsh-plugin-desktop/scripts/mac-universal.ts'
 import { verifyMacRelease, type MacReleaseVerificationOptions } from '../../dsh-plugin-desktop/scripts/verify-mac-release.ts'
 import { macDmgArch, macPackageCpus, macReleaseArchs, nextMacNativeEntries, type MacPackageArch } from './mac-runtime.ts'
+import { macExecutablePath, macProductName } from './mac-application.ts'
 import { macApplicationDirectory, macSmokeTarget } from './package-targets.ts'
 import { verifyNextMacEntitlements } from './verify-mac-entitlements.ts'
 import { verifyNextMacRuntime } from './verify-mac-runtime.ts'
@@ -52,7 +53,7 @@ export function nextMacVerification(signed: boolean, distDir: string, env: NodeJ
   const slices: string[] = cpus.map(cpu => cpu === 'x64' ? 'x86_64' : 'arm64')
   const inPlace = !signed && dmg === undefined && macSmokeTarget(env) === 'dir' ? join(distDir, macApplicationDirectory(arch)) : undefined
   const notarized = signed && env.DSH_MAC_SKIP_NOTARIZATION !== '1'
-  return { distDir, productName: 'DSH NEXT', nativeEntries: nextMacNativeEntries(cpus),
+  return { distDir, productName: macProductName(env), executablePath: macExecutablePath, nativeEntries: nextMacNativeEntries(cpus),
     // Next archives its application; native files live beside the archive.
     unpackedRoot: appPath => join(appPath, 'Contents', 'Resources', 'app.asar.unpacked'),
     listDmgs: inPlace !== undefined ? () => [inPlace]

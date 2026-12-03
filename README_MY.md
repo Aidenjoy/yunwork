@@ -56,6 +56,8 @@ corepack yarn yunwork:dev:prod
 
 ## 4. mac 打包
 
+`yunwork:build` 和 `yunwork:dist` 都使用 `prod` 配置。正式打包前检查 `yunwork-shell/profiles/local.json` 及当前终端的 `YUNWORK_*` 变量，这两层的配置会覆盖 `prod.json`。内置 Bridge 版本由 `dsh-desktop-next/package.json` 中的依赖固定。
+
 ### 4.1 Intel 机器（打 Intel/x64 版 dmg）
 
 ```bash

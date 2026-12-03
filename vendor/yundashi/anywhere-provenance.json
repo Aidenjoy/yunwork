@@ -1,9 +1,9 @@
 {
   "repository": "yuncontrol",
-  "commit": "efb8a7c734fa8956980dcc9837d0f218a2c6cb36",
-  "builtAt": "2026-11-25T09:15:28.683Z",
-  "filename": "agents-anywhere-dsh-bridge-next-2.2.1-desktop.cefb8a7c734fa.r08887e32.tgz",
-  "sha256": "08887e328b2eeea7645464c00f94fc431d586c358b0fce475d2dfdcbdc86cea9",
+  "baseCommit": "d47add34b6c022591422fba0272886008952caa1",
+  "source": "worktree",
+  "filename": "agents-anywhere-dsh-bridge-next-2.3.0-desktop.worktree.r2385a0de.tgz",
+  "sha256": "2385a0de7a9d0564f3fe2b48be8b8623396572e23209c04f2d6da840b58b148c",
   "runtimePackage": "@agents-anywhere/dsh-bridge-next",
-  "version": "2.2.1"
+  "version": "2.3.0"
 }

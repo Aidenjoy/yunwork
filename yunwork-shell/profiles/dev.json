@@ -1,8 +1,8 @@
 {
-  "apiBaseUrl": "http://192.168.110.152:3000",
-  "authBaseUrl": "http://192.168.110.152:3000",
+  "apiBaseUrl": "http://127.0.0.1:3000",
+  "authBaseUrl": "http://127.0.0.1:3000",
   "insecure": true,
-  "updateFeedUrl": "http://192.168.110.152:5174/api/v2/releases/latest",
-  "anywhereServerUrl": "http://192.168.110.152:5174",
-  "anywhereWebUrl": "http://192.168.110.152:5174"
+  "updateFeedUrl": "http://127.0.0.1:5174/api/v2/releases/latest",
+  "anywhereServerUrl": "http://127.0.0.1:5174",
+  "anywhereWebUrl": "http://127.0.0.1:5174"
 }

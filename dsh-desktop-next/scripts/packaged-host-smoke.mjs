@@ -17,6 +17,9 @@ const runtime = new NextDesktopRuntime({ root, home, primaryRuntime: join(dirnam
 })
 try {
   runtime.initialize()
+  // The first launch of an Intel build under Rosetta can spend over a minute translating the Host.
+  // Keep the longer deadline local to this throwaway smoke profile, not the shipped defaults.
+  if (process.platform === 'darwin' && process.arch === 'x64') runtime.saveStartupTimeout(180)
   runtime.profiles.ensure('desktop')
   // The Community Market bundle loads from the archive; remote control stays off because the
   // bridge shares its state directory with the user's other editions; the native computer-use
