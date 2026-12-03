@@ -141,12 +141,21 @@ function installYunworkAccount (ctx: Context, config: Config, settings: YunworkS
       (inner as unknown as { settings: import('./host/resources.js').SettingsMutator }).settings,
       () => activeProfileDir ?? (inner as unknown as { profileContext?: { dir?: string } }).profileContext?.dir,
     )
-    ;(inner as unknown as { inject: (deps: string[], fn: (ctx: { agentPresets?: import('./host/resources.js').AgentPresetRegistry; on: (ev: string, cb: () => void) => void }) => void) => void }).inject(['agentPresets'], (apCtx) => {
-      if (apCtx.agentPresets) {
-        resources.setAgentPresets(apCtx.agentPresets)
-        void resources.hydratePresets()
-        apCtx.on('dispose', () => resources.disposePresets())
-      }
+    ;(inner as unknown as {
+      inject: (deps: string[], fn: (ctx: { agents?: import('./host/resources.js').AgentsLookup }) => void) => void
+      on?: (ev: string, cb: (payload: { agent?: import('./host/resources.js').AgentLike }) => void) => void
+    }).inject(['agents'], (aCtx) => {
+      if (aCtx.agents) resources.sessions.setAgents(aCtx.agents)
+    })
+    ;(inner as unknown as {
+      on?: (ev: string, cb: (payload: { agent?: import('./host/resources.js').AgentLike }) => void) => void
+    }).on?.('agent/created', ({ agent }) => {
+      if (agent) resources.sessions.flushPendingAttaches(agent)
+    })
+    ;(inner as unknown as {
+      on?: (ev: string, cb: (payload: { agent?: import('./host/resources.js').AgentLike }) => void) => void
+    }).on?.('agent/disposed', ({ agent }) => {
+      if (agent) resources.sessions.onAgentDisposed(agent.id)
     })
     const routes: [string, 'GET' | 'POST', (body: Record<string, unknown>, request: Request) => Promise<unknown>][] = [
       [YUNWORK_ROUTES.state, 'GET', async () => undefined],
@@ -198,6 +207,16 @@ function installYunworkAccount (ctx: Context, config: Config, settings: YunworkS
         })
       }],
       [YUNWORK_ROUTES.resourceInstall, 'POST', body => resources.installResource(body as unknown as Parameters<YunworkResourcesService['installResource']>[0])],
+      [YUNWORK_ROUTES.resourceUninstall, 'POST', body => resources.uninstallResource(body as unknown as Parameters<YunworkResourcesService['uninstallResource']>[0])],
+      [YUNWORK_ROUTES.hubAttach, 'POST', body => resources.sessions.attachExpert(String(body.sessionId ?? ''), String(body.expertId ?? ''))],
+      [YUNWORK_ROUTES.hubDetach, 'POST', async (body) => {
+        resources.sessions.detachExpert(String(body.sessionId ?? ''))
+        return { ok: true }
+      }],
+      [YUNWORK_ROUTES.hubAttachments, 'GET', async (_body, request) => {
+        const url = new URL(request.url)
+        return resources.sessions.getAttachments(url.searchParams.get('sessionId') ?? '')
+      }],
     ]
     for (const [path, method, run] of routes) {
       inner.connection.fetch.register({ path, methods: [method], requestBody: 'buffered', fetch: (request: Request) => act(request, body => run(body, request)) })

@@ -10,10 +10,10 @@ import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import { YunworkAccountSection, YunworkUserIcon } from './section.tsx'
 import { registerYunworkEntries } from './entries.tsx'
 import { installYunworkStyles } from './styles.ts'
-import { createHubViewStore } from './hub/hub-store.ts'
 import { installHubStyles } from './hub/hub-styles.ts'
-import { HubLauncher } from './hub/HubLauncher.tsx'
-import { HubOverlay } from './hub/HubOverlay.tsx'
+import { HubPanel, HubPanelIcon } from './hub/HubPanel.tsx'
+import { ComposerExpertChip, ComposerPickerOverlay } from './hub/ComposerDock.tsx'
+import { registerSkillInputTrigger } from './hub/skill-trigger.ts'
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface LocaleNamespaceMap {
@@ -79,19 +79,56 @@ export function apply (ctx: Context): void {
     name: 'settings.section', id: SECTION_ID, order: -10, locale: 'yunwork', label: () => t('title'), inject: () => ({}),
   }, YunworkAccountSection))
   registerYunworkEntries(ctx, { label: () => t('title') })
-  const hubStore = createHubViewStore()
   ctx.effect(() => installHubStyles(), 'yunwork: hub styles')
-  ctx.slots.inject('sidebar.footer.action', () => ctx.slots.register({
-    name: 'sidebar.footer.action',
+  let activeSessionId: string | undefined
+  let pickerOpen = false
+  let attachmentRevision = 0
+  const listeners = new Set<() => void>()
+  const notifyDock = () => {
+    attachmentRevision += 1
+    for (const fn of listeners) fn()
+  }
+
+  ctx.slots.inject('main', () => ctx.slots.register({
+    name: 'main',
+    key: 'yunwork-hub',
+    inject: () => ({
+      getActiveSessionId: () => activeSessionId,
+      onAttachmentChanged: notifyDock,
+    }),
+  } as never, HubPanel as never))
+
+  ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+    name: 'sidebar.panellist',
     id: 'yunwork-hub',
-    order: 15,
+    order: 12,
     label: () => '专家·技能·连接器',
-    inject: () => ({ store: hubStore }),
-  } as never, HubLauncher as never))
-  ctx.slots.inject('shell.overlay', () => ctx.slots.register({
-    name: 'shell.overlay',
-    id: 'yunwork-hub',
-    order: 15,
-    inject: () => ({ store: hubStore }),
-  } as never, HubOverlay as never))
+  } as never, HubPanelIcon as never))
+
+  ctx.slots.inject('conversation.input.left', () => ctx.slots.register({
+    name: 'conversation.input.left',
+    id: 'yunwork-hub-chip',
+    order: 20,
+    inject: (slotCtx: { sessionId?: string }) => ({
+      sessionId: slotCtx?.sessionId,
+      revision: attachmentRevision,
+      onReportSession: (sid: string) => { activeSessionId = sid },
+      onTogglePicker: () => { pickerOpen = !pickerOpen; notifyDock() },
+      onChanged: notifyDock,
+    }),
+  } as never, ComposerExpertChip as never))
+
+  ctx.slots.inject('conversation.input.overlay', () => ctx.slots.register({
+    name: 'conversation.input.overlay',
+    id: 'yunwork-hub-picker',
+    order: 20,
+    inject: (slotCtx: { sessionId?: string }) => ({
+      open: pickerOpen,
+      sessionId: slotCtx?.sessionId ?? activeSessionId,
+      onClose: () => { pickerOpen = false; notifyDock() },
+      onChanged: notifyDock,
+    }),
+  } as never, ComposerPickerOverlay as never))
+
+  registerSkillInputTrigger(ctx)
 }

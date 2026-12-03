@@ -403,7 +403,7 @@ export class YunworkAccount {
       revision: data.revision,
       hasMore: data.hasMore,
       items: data.items.map(item => ({
-        id: item.id, sequence: item.sequence, payload: item.payload, createdAt: item.created_at,
+        id: item.id, sequence: item.sequence, payload: item.payload, createdAt: item.created_at ?? '',
       })),
     }
   }

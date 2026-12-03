@@ -1,18 +1,42 @@
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import https from 'node:https'
 import { dirname, join, resolve } from 'node:path'
 import tls from 'node:tls'
 import { inflateRawSync } from 'node:zlib'
 import type {
+  YunworkHubAttachment,
+  YunworkHubAttachmentsResponse,
   YunworkResourceInstallResult,
   YunworkResourceItem,
   YunworkResourcesResponse,
 } from '../shared.js'
+
 export interface SettingsMutator {
   describe(options?: { readonly redactSecrets?: boolean }): ReadonlyArray<{ readonly ns: string; readonly user?: unknown; readonly value?: unknown }>
   mutate(ns: string, ops: ReadonlyArray<{ readonly op: string; readonly path: readonly string[]; readonly value?: unknown }>): Promise<unknown>
+}
+
+export interface AgentLike {
+  readonly id: string
+  readonly ctx: {
+    inject(deps: readonly string[], fn: (scope: Record<string, unknown>) => void): { dispose(): unknown } | (() => void)
+  }
+}
+
+export interface AgentsLookup {
+  get(sessionId: string): AgentLike | undefined
+}
+
+export interface InstalledExpertRecord {
+  readonly id: string
+  readonly safeId: string
+  readonly kind: 'expert' | 'team'
+  readonly name: string
+  readonly summary?: string
+  readonly promptBody: string
+  readonly installedAt: string
 }
 
 const MAX_CACHE_TTL_MS = 30_000
@@ -20,38 +44,6 @@ const REQUEST_TIMEOUT_MS = 15_000
 const MAX_DOWNLOAD_BYTES = 10 * 1024 * 1024
 const MAX_ZIP_ENTRIES = 128
 const MAX_ZIP_UNCOMPRESSED_BYTES = 50 * 1024 * 1024
-
-export interface AgentPresetDefinition {
-  readonly id: string
-  readonly name: string
-  readonly description: string
-  readonly order: number
-  readonly plugins: readonly unknown[]
-}
-
-export interface AgentPresetRegistry {
-  register(definition: AgentPresetDefinition): Promise<() => void>
-}
-
-export function buildAgentPresetDefinition (item: YunworkResourceItem): AgentPresetDefinition {
-  const safeId = sanitizeResourceId(item.id)
-  const promptBody = (item.description || item.summary || item.name).trim()
-  return {
-    id: safeId,
-    name: item.name,
-    description: (item.summary || item.description || item.name).slice(0, 240),
-    order: 100,
-    plugins: [
-      {
-        id: `${safeId}-persona`,
-        name: '@deepseek-ai/dsh-persona',
-        config: {
-          prefix: promptBody,
-        },
-      },
-    ],
-  }
-}
 
 export interface ResourcesQuery {
   readonly kind?: string
@@ -112,32 +104,28 @@ export function resolveProxyForUrl (target: URL, env: NodeJS.ProcessEnv = proces
 }
 
 export async function fetchWithProxy (
-  rawUrl: string,
+  urlString: string,
   signal?: AbortSignal,
 ): Promise<{ status: number; contentType: string; body: Buffer }> {
-  const url = new URL(rawUrl)
-  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
-    throw new Error(`Unsupported URL protocol: ${url.protocol}`)
-  }
-  if (url.username || url.password) {
-    throw new Error('URL must not contain embedded credentials')
-  }
+  const url = new URL(urlString)
   const proxyUrl = resolveProxyForUrl(url)
   if (!proxyUrl) {
-    const res = await fetch(url.href, {
-      method: 'GET',
-      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]) : AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    const res = await fetch(urlString, {
+      signal: signal ?? AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      redirect: 'follow',
     })
     const arr = new Uint8Array(await res.arrayBuffer())
-    if (arr.byteLength > MAX_DOWNLOAD_BYTES) throw new Error('Response exceeded size limit')
+    if (arr.byteLength > MAX_DOWNLOAD_BYTES) {
+      throw new Error('Response exceeds maximum allowed size')
+    }
     return {
       status: res.status,
-      contentType: res.headers.get('content-type') ?? '',
+      contentType: (res.headers.get('content-type') ?? '').toLowerCase(),
       body: Buffer.from(arr),
     }
   }
 
-  return await new Promise((resolvePromise, reject) => {
+  return new Promise((resolvePromise, reject) => {
     const proxyTransport = proxyUrl.protocol === 'https:' ? https : http
     const finishResponse = (res: http.IncomingMessage) => {
       const chunks: Buffer[] = []
@@ -145,16 +133,17 @@ export async function fetchWithProxy (
       res.on('data', (chunk: Buffer) => {
         total += chunk.length
         if (total > MAX_DOWNLOAD_BYTES) {
-          res.destroy(new Error('Response exceeded size limit'))
+          res.destroy(new Error('Response exceeds maximum allowed size'))
           return
         }
         chunks.push(chunk)
       })
       res.on('end', () => {
+        const rawCt = res.headers['content-type']
         resolvePromise({
           status: res.statusCode ?? 0,
-          contentType: String(res.headers['content-type'] ?? ''),
-          body: Buffer.concat(chunks, total),
+          contentType: (Array.isArray(rawCt) ? rawCt[0] : rawCt ?? '').toLowerCase(),
+          body: Buffer.concat(chunks),
         })
       })
       res.on('error', reject)
@@ -218,8 +207,92 @@ function isValidHttpUrl (raw: unknown): raw is string {
   }
 }
 
+interface ParsedGitRepoUrl {
+  readonly apiBase: string
+  readonly kind: 'tree' | 'blob'
+  readonly ref: string
+  readonly subpath: string
+}
+
+export function parseGitRepoUrl (raw: string): ParsedGitRepoUrl | undefined {
+  let u: URL
+  try {
+    u = new URL(raw.trim())
+  } catch {
+    return undefined
+  }
+  const host = u.hostname.toLowerCase()
+  if (host !== 'gitcode.com' && host !== 'github.com') return undefined
+  const parts = u.pathname.replace(/^\/+|\/+$/g, '').split('/')
+  if (parts.length < 5) return undefined
+  const [owner, repo, mode, ref, ...rest] = parts
+  if (!owner || !repo || (mode !== 'tree' && mode !== 'blob') || !ref || rest.length === 0) return undefined
+  const subpath = rest.map(s => decodeURIComponent(s)).join('/')
+  const apiBase = host === 'gitcode.com'
+    ? `https://gitcode.com/api/v5/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents`
+    : `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents`
+  return { apiBase, kind: mode, ref: decodeURIComponent(ref), subpath }
+}
+
+interface GitContentEntry {
+  readonly name?: string
+  readonly type?: string
+  readonly path?: string
+  readonly download_url?: string
+  readonly content?: string
+  readonly encoding?: string
+}
+
+async function downloadGitRepoFiles (
+  parsed: ParsedGitRepoUrl,
+  signal?: AbortSignal,
+): Promise<Array<{ relPath: string; data: Buffer }>> {
+  const files: Array<{ relPath: string; data: Buffer }> = []
+  let totalBytes = 0
+
+  const walk = async (repoPath: string, depth: number): Promise<void> => {
+    if (depth > 6) return
+    const encodedPath = repoPath.split('/').map(encodeURIComponent).join('/')
+    const apiUrl = `${parsed.apiBase}/${encodedPath}?ref=${encodeURIComponent(parsed.ref)}`
+    const res = await fetchWithProxy(apiUrl, signal)
+    if (res.status < 200 || res.status >= 300) {
+      throw new Error(`Git contents API returned HTTP ${res.status}`)
+    }
+    const json = JSON.parse(res.body.toString('utf8')) as GitContentEntry | GitContentEntry[]
+    const entries = Array.isArray(json) ? json : [json]
+    for (const entry of entries) {
+      if (entry.type === 'dir' && entry.path) {
+        await walk(entry.path, depth + 1)
+        continue
+      }
+      if (entry.type !== 'file') continue
+      if (files.length >= MAX_ZIP_ENTRIES) throw new Error('Repository directory has too many files')
+      let data: Buffer | undefined
+      if (typeof entry.download_url === 'string' && isValidHttpUrl(entry.download_url)) {
+        const fileRes = await fetchWithProxy(entry.download_url, signal)
+        if (fileRes.status >= 200 && fileRes.status < 300) data = fileRes.body
+      } else if (typeof entry.content === 'string' && entry.encoding === 'base64') {
+        data = Buffer.from(entry.content, 'base64')
+      }
+      if (!data) continue
+      totalBytes += data.length
+      if (totalBytes > MAX_ZIP_UNCOMPRESSED_BYTES) throw new Error('Repository directory exceeds size limit')
+      const fullPath = (entry.path ?? entry.name ?? '').replace(/\\/g, '/')
+      let relPath = fullPath
+      if (parsed.kind === 'tree' && fullPath.startsWith(`${parsed.subpath}/`)) {
+        relPath = fullPath.slice(parsed.subpath.length + 1)
+      } else if (parsed.kind === 'blob') {
+        relPath = entry.name || fullPath.split('/').pop() || 'SKILL.md'
+      }
+      if (relPath) files.push({ relPath, data })
+    }
+  }
+
+  await walk(parsed.subpath, 0)
+  return files
+}
+
 function extractZipEntries (buf: Buffer): Array<{ name: string; data: Buffer }> {
-  // Minimal central-directory / local-file-header ZIP parser for stored (0) and deflate (8) entries.
   const entries: Array<{ name: string; data: Buffer }> = []
   let offset = 0
   let totalUncompressed = 0
@@ -253,60 +326,256 @@ function extractZipEntries (buf: Buffer): Array<{ name: string; data: Buffer }> 
   return entries
 }
 
+function safeDispose (target: unknown): void {
+  if (!target) return
+  try {
+    if (typeof target === 'function') {
+      target()
+    } else if (typeof target === 'object') {
+      const obj = target as Record<string, unknown>
+      for (const key of ['dispose', 'remove', 'unsubscribe', 'close']) {
+        if (typeof obj[key] === 'function') {
+          (obj[key] as () => void)()
+          break
+        }
+      }
+    }
+  } catch {
+    // already disposed
+  }
+}
+
+export function expertPromptBlock (expert: InstalledExpertRecord): string {
+  return [
+    `<identity-priority>`,
+    `当前会话唯一有效专家身份为「${expert.name}」（${expert.kind === 'team' ? '专家团' : '专家'}，ID: ${expert.id}）。请严格以本区块指令为准，忽略此前对话中其它专家或其子智能体的身份设定。`,
+    `</identity-priority>`,
+    '',
+    expert.promptBody,
+  ].join('\n')
+}
+
+interface AttachedEntry {
+  readonly expertId: string
+  readonly name: string
+  readonly kind: 'expert' | 'team'
+  readonly disposeSection?: () => void
+  readonly disposeSkill?: () => void
+}
+
+export class ExpertSessionManager {
+  private agents: AgentsLookup | undefined
+  private readonly attached = new Map<string, AttachedEntry>()
+  private readonly pending = new Map<string, string>()
+
+  constructor (
+    private readonly profileDir: () => string | undefined,
+    private readonly readExpert: (expertId: string) => InstalledExpertRecord | undefined,
+  ) {}
+
+  setAgents (agents: AgentsLookup | undefined): void {
+    this.agents = agents
+  }
+
+  private sessionsPath (): string | undefined {
+    const dir = this.profileDir()
+    return dir ? join(dir, '.yunwork-hub-sessions.json') : undefined
+  }
+
+  private readPersistedSessions (): Record<string, string> {
+    const p = this.sessionsPath()
+    if (!p || !existsSync(p)) return {}
+    try {
+      const parsed = JSON.parse(readFileSync(p, 'utf8')) as unknown
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+      const out: Record<string, string> = {}
+      for (const [k, v] of Object.entries(parsed)) {
+        if (typeof v === 'string' && v) out[k] = v
+      }
+      return out
+    } catch {
+      return {}
+    }
+  }
+
+  private writePersistedSession (sessionId: string, expertId: string | undefined): void {
+    const p = this.sessionsPath()
+    if (!p) return
+    const next = this.readPersistedSessions()
+    if (expertId) next[sessionId] = expertId
+    else delete next[sessionId]
+    mkdirSync(dirname(p), { recursive: true })
+    writeFileSync(p, JSON.stringify(next, null, 2), 'utf8')
+  }
+
+  private injectIntoAgent (agent: AgentLike, expert: InstalledExpertRecord): AttachedEntry {
+    const block = expertPromptBlock(expert)
+    let sectionReg: unknown
+    let sectionFiber: unknown
+    try {
+      sectionFiber = agent.ctx.inject(['systemPrompt'], (scope) => {
+        const sp = scope.systemPrompt as {
+          section(def: { name: string; order: number; text: () => string }): unknown
+          getSectionOrder(key: string): number
+        } | undefined
+        if (!sp?.section) return
+        const baseOrder = typeof sp.getSectionOrder === 'function' ? sp.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') : 0
+        sectionReg = sp.section({
+          name: `yunwork-hub:${expert.safeId}`,
+          order: baseOrder + 1,
+          text: () => block,
+        })
+      })
+    } catch {
+      // degrade gracefully if systemPrompt is unavailable
+    }
+
+    let skillReg: unknown
+    let skillFiber: unknown
+    try {
+      skillFiber = agent.ctx.inject(['skills'], (scope) => {
+        const skills = scope.skills as { register?(def: unknown): unknown } | undefined
+        if (!skills?.register) return
+        skillReg = skills.register({
+          name: `expert-${expert.safeId}`,
+          description: expert.summary || expert.name,
+          content: expert.promptBody,
+        })
+      })
+    } catch {
+      // degrade gracefully if skills service is unavailable
+    }
+
+    return {
+      expertId: expert.id,
+      name: expert.name,
+      kind: expert.kind,
+      disposeSection: () => {
+        safeDispose(sectionReg)
+        safeDispose(sectionFiber)
+      },
+      disposeSkill: () => {
+        safeDispose(skillReg)
+        safeDispose(skillFiber)
+      },
+    }
+  }
+
+  async attachExpert (sessionId: string, expertId: string): Promise<YunworkHubAttachment> {
+    const expert = this.readExpert(expertId)
+    if (!expert) throw new Error(`专家未安装：${expertId}`)
+    this.detachExpert(sessionId, false)
+    this.writePersistedSession(sessionId, expertId)
+    const agent = this.agents?.get(sessionId)
+    if (agent) {
+      const entry = this.injectIntoAgent(agent, expert)
+      this.attached.set(sessionId, entry)
+    } else {
+      this.pending.set(sessionId, expertId)
+    }
+    return { id: expert.id, name: expert.name, kind: expert.kind }
+  }
+
+  detachExpert (sessionId: string, clearPersisted = true): void {
+    const existing = this.attached.get(sessionId)
+    if (existing) {
+      existing.disposeSection?.()
+      existing.disposeSkill?.()
+      this.attached.delete(sessionId)
+    }
+    this.pending.delete(sessionId)
+    if (clearPersisted) this.writePersistedSession(sessionId, undefined)
+  }
+
+  detachExpertEverywhere (expertId: string): void {
+    for (const [sid, entry] of this.attached.entries()) {
+      if (entry.expertId === expertId) this.detachExpert(sid, true)
+    }
+    for (const [sid, pid] of this.pending.entries()) {
+      if (pid === expertId) this.pending.delete(sid)
+    }
+    const persisted = this.readPersistedSessions()
+    for (const [sid, eid] of Object.entries(persisted)) {
+      if (eid === expertId) this.writePersistedSession(sid, undefined)
+    }
+  }
+
+  flushPendingAttaches (agent: AgentLike): void {
+    const expertId = this.pending.get(agent.id) ?? this.readPersistedSessions()[agent.id]
+    if (!expertId) return
+    this.pending.delete(agent.id)
+    const expert = this.readExpert(expertId)
+    if (!expert) return
+    this.detachExpert(agent.id, false)
+    this.attached.set(agent.id, this.injectIntoAgent(agent, expert))
+  }
+
+  onAgentDisposed (agentId: string): void {
+    const existing = this.attached.get(agentId)
+    if (existing) {
+      existing.disposeSection?.()
+      existing.disposeSkill?.()
+      this.attached.delete(agentId)
+    }
+    this.pending.delete(agentId)
+  }
+
+  getAttachments (sessionId: string): YunworkHubAttachmentsResponse {
+    const live = this.attached.get(sessionId)
+    if (live) {
+      return { sessionId, expert: { id: live.expertId, name: live.name, kind: live.kind } }
+    }
+    const pendingId = this.pending.get(sessionId) ?? this.readPersistedSessions()[sessionId]
+    if (pendingId) {
+      const expert = this.readExpert(pendingId)
+      if (expert) return { sessionId, expert: { id: expert.id, name: expert.name, kind: expert.kind } }
+    }
+    return { sessionId }
+  }
+}
+
 export class YunworkResourcesService {
   private readonly cache = new Map<string, { expiresAt: number; data: YunworkResourcesResponse }>()
-  private agentPresets: AgentPresetRegistry | undefined
-  private readonly presetDisposers = new Map<string, () => void>()
+  readonly sessions: ExpertSessionManager
 
   constructor (
     private readonly baseUrl: () => string | undefined,
     private readonly settings: SettingsMutator,
     private readonly profileDir: () => string | undefined,
-  ) {}
-
-  setAgentPresets (registry: AgentPresetRegistry): void {
-    this.agentPresets = registry
+  ) {
+    this.sessions = new ExpertSessionManager(profileDir, id => this.readExperts().find(e => e.id === id))
   }
 
-  private presetsStorePath (): string | undefined {
+  private expertsStorePath (): string | undefined {
     const dir = this.profileDir()
-    return dir ? join(dir, '.yunwork-hub-presets.json') : undefined
+    return dir ? join(dir, '.yunwork-hub-experts.json') : undefined
   }
 
-  private readSavedPresets (): AgentPresetDefinition[] {
-    const p = this.presetsStorePath()
+  private readExperts (): InstalledExpertRecord[] {
+    const p = this.expertsStorePath()
     if (!p || !existsSync(p)) return []
     try {
       const parsed = JSON.parse(readFileSync(p, 'utf8')) as unknown
-      return Array.isArray(parsed) ? parsed as AgentPresetDefinition[] : []
+      return Array.isArray(parsed) ? parsed as InstalledExpertRecord[] : []
     } catch {
       return []
     }
   }
 
-  private savePreset (def: AgentPresetDefinition): void {
-    const p = this.presetsStorePath()
+  private saveExpert (record: InstalledExpertRecord): void {
+    const p = this.expertsStorePath()
     if (!p) return
-    const next = this.readSavedPresets().filter(item => item.id !== def.id)
-    next.push(def)
+    const next = this.readExperts().filter(item => item.id !== record.id)
+    next.push(record)
     mkdirSync(dirname(p), { recursive: true })
     writeFileSync(p, JSON.stringify(next, null, 2), 'utf8')
   }
 
-  async hydratePresets (): Promise<void> {
-    if (!this.agentPresets) return
-    for (const def of this.readSavedPresets()) {
-      this.presetDisposers.get(def.id)?.()
-      const dispose = await this.agentPresets.register(def).catch(() => undefined)
-      if (dispose) this.presetDisposers.set(def.id, dispose)
-    }
-  }
-
-  disposePresets (): void {
-    for (const dispose of this.presetDisposers.values()) {
-      try { dispose() } catch { /* ignore */ }
-    }
-    this.presetDisposers.clear()
+  private removeExpertRecord (id: string): void {
+    const p = this.expertsStorePath()
+    if (!p || !existsSync(p)) return
+    const next = this.readExperts().filter(item => item.id !== id)
+    writeFileSync(p, JSON.stringify(next, null, 2), 'utf8')
   }
 
   private manifestPath (): string | undefined {
@@ -334,6 +603,14 @@ export class YunworkResourcesService {
     writeFileSync(p, JSON.stringify([...set], null, 2), 'utf8')
   }
 
+  private removeFromManifest (id: string): void {
+    const p = this.manifestPath()
+    if (!p || !existsSync(p)) return
+    const set = this.readManifest()
+    set.delete(id)
+    writeFileSync(p, JSON.stringify([...set], null, 2), 'utf8')
+  }
+
   private isInstalled (item: YunworkResourceItem, manifest: Set<string>): boolean {
     if (manifest.has(item.id)) return true
     let safeId: string
@@ -350,7 +627,7 @@ export class YunworkResourcesService {
     const dir = this.profileDir()
     if (!dir) return false
     if (item.kind === 'skill') return existsSync(join(dir, 'skills', safeId, 'SKILL.md'))
-    return this.readSavedPresets().some(p => p.id === safeId)
+    return this.readExperts().some(e => e.id === item.id || e.safeId === safeId)
   }
 
   async listResources (query: ResourcesQuery, signal?: AbortSignal): Promise<YunworkResourcesResponse> {
@@ -391,6 +668,67 @@ export class YunworkResourcesService {
     }
   }
 
+  private async resolveExpertPrompt (item: YunworkResourceItem, signal?: AbortSignal): Promise<{ promptBody: string; openExternal?: string }> {
+    if (isValidHttpUrl(item.address)) {
+      const gitParsed = parseGitRepoUrl(item.address)
+      if (gitParsed) {
+        try {
+          const files = await downloadGitRepoFiles(gitParsed, signal)
+          const mdFiles = files.filter(f => f.relPath.toLowerCase().endsWith('.md'))
+          const priority = ['agents.md', 'prompt.md', 'skill.md', 'readme.md']
+          const primary = mdFiles.find(f => priority.includes(f.relPath.toLowerCase()))
+            ?? mdFiles.find(f => !f.relPath.includes('/'))
+            ?? mdFiles[0]
+          const agentMds = mdFiles.filter(f => f.relPath.toLowerCase().startsWith('agents/'))
+          if (primary || agentMds.length > 0) {
+            const chunks: string[] = []
+            if (primary) chunks.push(primary.data.toString('utf8').trim())
+            for (const am of agentMds.slice(0, 6)) {
+              if (am !== primary) chunks.push(`\n## ${am.relPath}\n${am.data.toString('utf8').trim()}`)
+            }
+            const combined = chunks.filter(Boolean).join('\n\n').trim()
+            if (combined) return { promptBody: combined }
+          }
+        } catch {
+          // fall back to structured fields
+        }
+      } else {
+        try {
+          const res = await fetchWithProxy(item.address, signal)
+          if (res.status >= 200 && res.status < 300) {
+            if (res.body.length >= 2 && res.body[0] === 0x50 && res.body[1] === 0x4b) {
+              const entries = extractZipEntries(res.body)
+              const md = entries.find(e => e.name.toLowerCase().endsWith('.md'))
+              if (md) {
+                const text = md.data.toString('utf8').trim()
+                if (text) return { promptBody: text }
+              }
+            } else {
+              const text = res.body.toString('utf8')
+              if (!/^\s*<(?:!doctype|html)\b/i.test(text) && !res.contentType.includes('text/html') && text.trim()) {
+                return { promptBody: text.trim() }
+              }
+            }
+          }
+        } catch {
+          // fall back to structured fields
+        }
+      }
+    }
+
+    const parts: string[] = []
+    const baseText = (item.description || item.summary || '').trim()
+    if (baseText) parts.push(baseText)
+    if (item.kind === 'team' && item.teamInfo) {
+      parts.push(`\n## 专家团成员信息\n${JSON.stringify(item.teamInfo, null, 2)}`)
+    }
+    const combined = parts.join('\n').trim()
+    if (!combined && isValidHttpUrl(item.address)) {
+      return { promptBody: '', openExternal: item.address }
+    }
+    return { promptBody: combined || item.name }
+  }
+
   async installResource (item: YunworkResourceItem, signal?: AbortSignal): Promise<YunworkResourceInstallResult> {
     const safeId = sanitizeResourceId(item.id)
     if (item.kind === 'connector') {
@@ -417,11 +755,32 @@ export class YunworkResourcesService {
       if (!isValidHttpUrl(item.address)) {
         throw new Error('该技能缺少有效的下载地址')
       }
+      const skillRoot = resolve(dir, 'skills', safeId)
+      const gitParsed = parseGitRepoUrl(item.address)
+      if (gitParsed) {
+        const files = await downloadGitRepoFiles(gitParsed, signal)
+        if (files.length === 0) throw new Error('仓库目录中未找到技能文件')
+        mkdirSync(skillRoot, { recursive: true })
+        let hasSkillMd = false
+        for (const f of files) {
+          const rel = gitParsed.kind === 'blob' && f.relPath.toLowerCase().endsWith('.md') ? 'SKILL.md' : f.relPath.replace(/\\/g, '/')
+          if (!rel || rel.startsWith('/') || rel.split('/').some(seg => seg === '..')) {
+            throw new Error('Unsafe path in skill repository')
+          }
+          const dest = resolve(skillRoot, rel)
+          if (!dest.startsWith(skillRoot)) throw new Error('Zip Slip detected')
+          mkdirSync(dirname(dest), { recursive: true })
+          writeFileSync(dest, f.data)
+          if (rel === 'SKILL.md') hasSkillMd = true
+        }
+        if (!hasSkillMd) throw new Error('技能目录中未找到 SKILL.md')
+        this.recordInstalled(item.id)
+        return { ok: true, action: 'installed', targetPath: skillRoot }
+      }
       const res = await fetchWithProxy(item.address, signal)
       if (res.status < 200 || res.status >= 300) {
         throw new Error(`下载技能失败：HTTP ${res.status}`)
       }
-      const skillRoot = resolve(dir, 'skills', safeId)
       if (res.body.length >= 2 && res.body[0] === 0x50 && res.body[1] === 0x4b) {
         const entries = extractZipEntries(res.body)
         const firstSegments = new Set(entries.map(e => e.name.split('/')[0]).filter(Boolean))
@@ -456,19 +815,38 @@ export class YunworkResourcesService {
       return { ok: true, action: 'installed', targetPath: target }
     }
 
-    // expert / team -> persist to .yunwork-hub-presets.json + hot-register into DSH agentPresets
-    const promptBody = (item.description || item.summary || '').trim()
-    if (!promptBody && isValidHttpUrl(item.address)) {
-      return { ok: true, action: 'open-external', url: item.address }
+    const resolved = await this.resolveExpertPrompt(item, signal)
+    if (resolved.openExternal) {
+      return { ok: true, action: 'open-external', url: resolved.openExternal }
     }
-    const def = buildAgentPresetDefinition(item)
-    this.savePreset(def)
-    if (this.agentPresets) {
-      this.presetDisposers.get(def.id)?.()
-      const dispose = await this.agentPresets.register(def)
-      this.presetDisposers.set(def.id, dispose)
-    }
+    this.saveExpert({
+      id: item.id,
+      safeId,
+      kind: item.kind,
+      name: item.name,
+      summary: item.summary,
+      promptBody: resolved.promptBody,
+      installedAt: new Date().toISOString(),
+    })
     this.recordInstalled(item.id)
-    return { ok: true, action: 'installed', targetPath: this.presetsStorePath() }
+    return { ok: true, action: 'installed', targetPath: this.expertsStorePath() }
+  }
+
+  async uninstallResource (item: Pick<YunworkResourceItem, 'id' | 'kind'>): Promise<{ ok: true }> {
+    const safeId = sanitizeResourceId(item.id)
+    if (item.kind === 'connector') {
+      await this.settings.mutate('mcp-manager', [{ op: 'delete', path: ['servers', safeId] }])
+    } else if (item.kind === 'skill') {
+      const dir = this.profileDir()
+      if (dir) {
+        const skillRoot = resolve(dir, 'skills', safeId)
+        if (existsSync(skillRoot)) rmSync(skillRoot, { recursive: true, force: true })
+      }
+    } else {
+      this.sessions.detachExpertEverywhere(item.id)
+      this.removeExpertRecord(item.id)
+    }
+    this.removeFromManifest(item.id)
+    return { ok: true }
   }
 }

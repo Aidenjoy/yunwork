@@ -201,7 +201,7 @@ const conversationMessage = z.object({
   id: z.string(),
   sequence: z.number().int(),
   payload: z.record(z.string(), z.unknown()),
-  created_at: z.string(),
+  created_at: z.string().optional(),
 })
 
 const conversationMessagesEnvelope = z.object({
@@ -213,7 +213,7 @@ const conversationMessagesEnvelope = z.object({
   }),
 })
 
-/** `GET /api/desktop/conversations`. */
+/** `GET /api/conversations`. */
 export async function fetchDesktopConversations ({ authBaseUrl, token, offset = 0, limit = 30, signal }: {
   readonly authBaseUrl: string
   readonly token: string
@@ -221,7 +221,7 @@ export async function fetchDesktopConversations ({ authBaseUrl, token, offset = 
   readonly limit?: number
   readonly signal: AbortSignal
 }) {
-  const url = new URL('/api/desktop/conversations', authBaseUrl)
+  const url = new URL('/api/conversations', authBaseUrl)
   url.searchParams.set('offset', String(Math.max(0, offset)))
   url.searchParams.set('limit', String(Math.min(100, Math.max(1, limit))))
   const raw = await sendJson(url.href, { headers: { authorization: `Bearer ${token}` } }, { signal, maxBytes: USAGE_MAX_BYTES })
@@ -229,7 +229,7 @@ export async function fetchDesktopConversations ({ authBaseUrl, token, offset = 
   return { items: parsed.data.items ?? [], hasMore: parsed.data.has_more }
 }
 
-/** `GET /api/desktop/conversations/:id/messages`. */
+/** `GET /api/conversations/:id/messages`. */
 export async function fetchDesktopConversationMessages ({ authBaseUrl, token, id, limit = 50, signal }: {
   readonly authBaseUrl: string
   readonly token: string
@@ -237,8 +237,8 @@ export async function fetchDesktopConversationMessages ({ authBaseUrl, token, id
   readonly limit?: number
   readonly signal: AbortSignal
 }) {
-  const url = new URL(`/api/desktop/conversations/${encodeURIComponent(id)}/messages`, authBaseUrl)
-  url.searchParams.set('limit', String(Math.min(200, Math.max(1, limit))))
+  const url = new URL(`/api/conversations/${encodeURIComponent(id)}/messages`, authBaseUrl)
+  url.searchParams.set('limit', String(Math.min(100, Math.max(1, limit))))
   const raw = await sendJson(url.href, { headers: { authorization: `Bearer ${token}` } }, { signal, maxBytes: USAGE_MAX_BYTES })
   const parsed = checked(conversationMessagesEnvelope, raw, 'conversation messages')
   return {

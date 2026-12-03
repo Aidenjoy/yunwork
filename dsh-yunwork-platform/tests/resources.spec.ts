@@ -3,7 +3,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resolveResourcesBaseUrl } from '../src/host/env-config.js'
-import { YunworkResourcesService, buildAgentPresetDefinition, sanitizeResourceId } from '../src/host/resources.js'
+import { YunworkResourcesService, sanitizeResourceId } from '../src/host/resources.js'
+import { fetchDesktopConversationMessages, fetchDesktopConversations } from '../src/host/api-client.js'
+import { registerSkillInputTrigger, type SkillTriggerSource } from '../src/client/hub/skill-trigger.js'
+import { fetchHubJson } from '../src/client/hub/hub-http.js'
 
 function createMemorySettings () {
   let servers: Record<string, unknown> = {}
@@ -16,6 +19,10 @@ function createMemorySettings () {
       for (const op of ops) {
         if (op.op === 'set' && op.path[0] === 'servers' && op.path[1]) {
           servers = { ...servers, [op.path[1]]: op.value }
+        } else if (op.op === 'delete' && op.path[0] === 'servers' && op.path[1]) {
+          const next = { ...servers }
+          delete next[op.path[1]]
+          servers = next
         }
       }
     },
@@ -108,87 +115,265 @@ describe('YunworkResourcesService', () => {
     expect(htmlRes).toEqual({ ok: true, action: 'open-external', url: 'https://github.com/example/skill' })
   })
 
-  it('registers expert/team into real DSH agentPresets schema, persists, and hydrates on restart', async () => {
+  it('attaches expert into agent systemPrompt, dual-disposes on switch, flushes pending on agent/created, and restores on restart', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'yunwork-hub-expert-'))
     const settings = createMemorySettings()
-    const registered: unknown[] = []
     const service = new YunworkResourcesService(() => 'https://agent.yundashi.com', settings as never, () => dir)
-    service.setAgentPresets({
-      register: async (def) => {
-        registered.push(def)
-        return () => {}
-      },
-    })
 
-    const item = {
+    await service.installResource({
       id: 'expert:architect',
-      kind: 'expert' as const,
+      kind: 'expert',
       name: '架构师',
       summary: '系统架构设计',
-    }
-    await service.installResource(item)
-    const def = buildAgentPresetDefinition(item)
-    expect(def.plugins.length).toBeGreaterThanOrEqual(1)
-    expect(def.plugins[0]).toEqual({
-      id: 'expert-architect-persona',
-      name: '@deepseek-ai/dsh-persona',
-      config: { prefix: '系统架构设计' },
+      description: '你是资深系统架构师，负责高可用架构设计。',
     })
-    expect(registered).toEqual([def])
-    expect(existsSync(join(dir, 'skills', 'expert-architect', 'SKILL.md'))).toBe(false)
+    await service.installResource({
+      id: 'expert:reviewer',
+      kind: 'expert',
+      name: '代码审查员',
+      description: '你是严格的代码审查专家。',
+    })
 
-    // Validate against real @deepseek-ai/dsh-agent-preset Config schema
-    const { default: AgentPreset } = await import('@deepseek-ai/dsh-agent-preset')
-    expect(() => AgentPreset.Config(def as never)).not.toThrow()
-
-    // Simulate restart: new service instance hydrates persisted presets
-    const restarted = new YunworkResourcesService(() => 'https://agent.yundashi.com', settings as never, () => dir)
-    const reRegistered: unknown[] = []
-    restarted.setAgentPresets({
-      register: async (d) => {
-        reRegistered.push(d)
-        return () => {}
+    const activeSections = new Map<string, string>()
+    let fiberDisposed = 0
+    const makeAgent = (id: string) => ({
+      id,
+      ctx: {
+        inject: (deps: readonly string[], fn: (scope: Record<string, unknown>) => void) => {
+          if (deps.includes('systemPrompt')) {
+            let sectionName = ''
+            fn({
+              systemPrompt: {
+                getSectionOrder: () => 100,
+                section: (def: { name: string; text: () => string }) => {
+                  sectionName = def.name
+                  activeSections.set(sectionName, def.text())
+                  return () => { activeSections.delete(sectionName) }
+                },
+              },
+            })
+          }
+          return { dispose: () => { fiberDisposed += 1 } }
+        },
       },
     })
-    await restarted.hydratePresets()
-    expect(reRegistered).toEqual([def])
 
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
-      items: [{ id: 'expert:architect', kind: 'expert', name: '架构师' }],
-      total: 1,
-    }), { status: 200, headers: { 'content-type': 'application/json' } })))
-    const list = await service.listResources({ kind: 'expert' })
-    expect(list.items[0]?.installed).toBe(true)
+    const agent1 = makeAgent('sess-1')
+    service.sessions.setAgents({ get: sid => (sid === 'sess-1' ? agent1 : undefined) })
+
+    await service.sessions.attachExpert('sess-1', 'expert:architect')
+    expect(activeSections.get('yunwork-hub:expert-architect')).toContain('你是资深系统架构师')
+
+    // Switch expert -> dual dispose old section & fiber, inject new
+    await service.sessions.attachExpert('sess-1', 'expert:reviewer')
+    expect(activeSections.has('yunwork-hub:expert-architect')).toBe(false)
+    expect(fiberDisposed).toBeGreaterThanOrEqual(1)
+    expect(activeSections.get('yunwork-hub:expert-reviewer')).toContain('你是严格的代码审查专家')
+
+    // Pending attach on blank session -> flushes on agent/created
+    await service.sessions.attachExpert('sess-blank', 'expert:architect')
+    const blankAgent = makeAgent('sess-blank')
+    service.sessions.flushPendingAttaches(blankAgent)
+    expect(activeSections.get('yunwork-hub:expert-architect')).toContain('你是资深系统架构师')
+
+    // Restart -> new service restores persisted session on agent/created
+    const restarted = new YunworkResourcesService(() => 'https://agent.yundashi.com', settings as never, () => dir)
+    expect(restarted.sessions.getAttachments('sess-1').expert?.id).toBe('expert:reviewer')
   })
 
-  it('overwrites same expert ID twice without Duplicate agent preset error and updates prompt', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'yunwork-hub-expert-dup-'))
+  it('uninstalls skill, connector, and expert cleanly', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'yunwork-hub-uninstall-'))
     const settings = createMemorySettings()
-    const active = new Map<string, unknown>()
     const service = new YunworkResourcesService(() => 'https://agent.yundashi.com', settings as never, () => dir)
-    service.setAgentPresets({
-      register: async (def) => {
-        if (active.has(def.id)) throw new Error(`Duplicate agent preset: ${def.id}`)
-        active.set(def.id, def)
-        return () => { active.delete(def.id) }
+
+    await service.installResource({
+      id: 'conn:demo',
+      kind: 'connector',
+      name: 'Demo MCP',
+      servers: [{ url: 'https://mcp.example.com/sse' }],
+    })
+    await service.uninstallResource({ id: 'conn:demo', kind: 'connector' })
+    const mcpEntry = settings.describe().find(e => e.ns === 'mcp-manager')
+    expect((mcpEntry?.user as { servers?: Record<string, unknown> })?.servers?.['conn-demo']).toBeUndefined()
+
+    await service.installResource({
+      id: 'expert:temp',
+      kind: 'expert',
+      name: '临时专家',
+      description: '测试卸载',
+    })
+    await service.sessions.attachExpert('sess-u', 'expert:temp')
+    await service.uninstallResource({ id: 'expert:temp', kind: 'expert' })
+    expect(service.sessions.getAttachments('sess-u').expert).toBeUndefined()
+  })
+
+  it('calls /api/conversations and /api/conversations/:id/messages in api-client', async () => {
+    const seenUrls: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      seenUrls.push(url)
+      if (url.includes('/messages')) {
+        return new Response(JSON.stringify({ success: true, data: { revision: 1, items: [], has_more: false } }), { status: 200 })
+      }
+      return new Response(JSON.stringify({ success: true, data: { items: [], has_more: false } }), { status: 200 })
+    }))
+
+    await fetchDesktopConversations({ authBaseUrl: 'https://auth.example.com', token: 'tok', signal: new AbortController().signal })
+    await fetchDesktopConversationMessages({ authBaseUrl: 'https://auth.example.com', token: 'tok', id: 'conv-1', limit: 150, signal: new AbortController().signal })
+
+    expect(seenUrls[0]).toBe('https://auth.example.com/api/conversations?offset=0&limit=30')
+    expect(seenUrls[1]).toBe('https://auth.example.com/api/conversations/conv-1/messages?limit=100')
+  })
+
+  it('parses conversation messages without created_at', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+      success: true,
+      data: {
+        revision: 2,
+        items: [{ id: 'm1', sequence: 1, payload: { role: 'user', content: 'hi' } }],
+        has_more: false,
       },
+    }), { status: 200 })))
+
+    const page = await fetchDesktopConversationMessages({
+      authBaseUrl: 'https://auth.example.com',
+      token: 'tok',
+      id: 'conv-1',
+      signal: new AbortController().signal,
     })
+    expect(page.items).toHaveLength(1)
+    expect(page.items[0]?.id).toBe('m1')
+  })
+
+  it('registers / skill trigger via inject([inputTriggers]) with InputTriggerSource contract', async () => {
+    let registered: SkillTriggerSource | undefined
+    const fakeCtx = {
+      inject: (deps: readonly string[], fn: (scope: unknown) => void) => {
+        expect(deps).toEqual(['inputTriggers'])
+        fn({
+          effect: (cb: () => void) => cb(),
+          inputTriggers: {
+            registerSource: (src: SkillTriggerSource) => {
+              registered = src
+              return () => {}
+            },
+          },
+        })
+      },
+    }
+    registerSkillInputTrigger(fakeCtx as never)
+
+    expect(registered).toBeDefined()
+    expect(registered?.name).toBe('yunwork-hub-skills')
+    expect(registered?.trigger).toBe('/')
+
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+      result: {
+        total: 2,
+        items: [
+          { id: 's1', kind: 'skill', name: 'brief-compose', summary: '写简报', installed: true },
+          { id: 's2', kind: 'skill', name: 'uninstalled-skill', installed: false },
+        ],
+      },
+    }), { status: 200 })))
+
+    const list = await registered!.candidates({ sessionId: 's' }, { query: 'brief', signal: new AbortController().signal })
+    expect(list).toEqual([
+      { name: 'brief-compose', label: 'brief-compose', description: '写简报', value: 's1' },
+    ])
+    expect(registered!.onPick({ candidate: list[0]! })).toEqual({ text: '/brief-compose ' })
+  })
+
+  it('downloads and installs GitCode /tree skill directory without open-external', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'yunwork-hub-gitcode-skill-'))
+    const settings = createMemorySettings()
+    const service = new YunworkResourcesService(() => 'https://agent.yundashi.com', settings as never, () => dir)
+
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      if (url.includes('/contents/skills/js-08?ref=master')) {
+        return new Response(JSON.stringify([
+          { name: 'SKILL.md', type: 'file', path: 'skills/js-08/SKILL.md', download_url: 'https://raw.gitcode.com/blobs/1/SKILL.md' },
+          { name: 'scripts', type: 'dir', path: 'skills/js-08/scripts' },
+        ]), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      if (url.includes('/contents/skills/js-08/scripts?ref=master')) {
+        return new Response(JSON.stringify([
+          { name: 'run.py', type: 'file', path: 'skills/js-08/scripts/run.py', download_url: 'https://raw.gitcode.com/blobs/2/run.py' },
+        ]), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      if (url === 'https://raw.gitcode.com/blobs/1/SKILL.md') {
+        return new Response('# AI 智能体办公套件\n真实技能正文', { status: 200 })
+      }
+      if (url === 'https://raw.gitcode.com/blobs/2/run.py') {
+        return new Response('print("ok")', { status: 200 })
+      }
+      return new Response('not found', { status: 404 })
+    }))
+
+    const res = await service.installResource({
+      id: 'gitcode:skill:js-08',
+      kind: 'skill',
+      name: 'AI 智能体办公套件',
+      address: 'https://gitcode.com/zzx_2446/dsh-buddy-expert-hub-resource/tree/master/skills/js-08',
+    })
+    expect(res.action).toBe('installed')
+    expect(readFileSync(join(dir, 'skills', 'gitcode-skill-js-08', 'SKILL.md'), 'utf8')).toContain('真实技能正文')
+    expect(readFileSync(join(dir, 'skills', 'gitcode-skill-js-08', 'scripts', 'run.py'), 'utf8')).toBe('print("ok")')
+  })
+
+  it('extracts real prompt from GitCode /tree team and /blob expert', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'yunwork-hub-gitcode-team-'))
+    const settings = createMemorySettings()
+    const service = new YunworkResourcesService(() => 'https://agent.yundashi.com', settings as never, () => dir)
+
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      if (url.includes('/contents/experts/prompt-foundry-team?ref=master')) {
+        return new Response(JSON.stringify([
+          { name: 'README.md', type: 'file', path: 'experts/prompt-foundry-team/README.md', download_url: 'https://raw.gitcode.com/blobs/team/README.md' },
+        ]), { status: 200 })
+      }
+      if (url === 'https://raw.gitcode.com/blobs/team/README.md') {
+        return new Response('# Prompt Foundry 专家团\n完整团队提示词', { status: 200 })
+      }
+      if (url.includes('/contents/experts/solo/prompt.md?ref=master')) {
+        return new Response(JSON.stringify({
+          name: 'prompt.md',
+          type: 'file',
+          path: 'experts/solo/prompt.md',
+          download_url: 'https://raw.gitcode.com/blobs/solo/prompt.md',
+        }), { status: 200 })
+      }
+      if (url === 'https://raw.gitcode.com/blobs/solo/prompt.md') {
+        return new Response('单专家完整提示词', { status: 200 })
+      }
+      return new Response('not found', { status: 404 })
+    }))
 
     await service.installResource({
-      id: 'expert:dup',
-      kind: 'expert',
-      name: '专家V1',
-      description: '第一版提示词',
+      id: 'gitcode:prompt-foundry-team',
+      kind: 'team',
+      name: 'AI 助手定制专家团',
+      summary: '一句话摘要',
+      address: 'https://gitcode.com/zzx_2446/dsh-buddy-expert-hub-resource/tree/master/experts/prompt-foundry-team',
     })
     await service.installResource({
-      id: 'expert:dup',
+      id: 'gitcode:solo',
       kind: 'expert',
-      name: '专家V2',
-      description: '第二版提示词',
+      name: '单专家',
+      address: 'https://gitcode.com/zzx_2446/dsh-buddy-expert-hub-resource/blob/master/experts/solo/prompt.md',
     })
 
-    const current = active.get('expert-dup') as { plugins: Array<{ config: { prefix: string } }> }
-    expect(current.plugins[0]?.config.prefix).toBe('第二版提示词')
+    const saved = JSON.parse(readFileSync(join(dir, '.yunwork-hub-experts.json'), 'utf8')) as Array<{ id: string; promptBody: string }>
+    expect(saved.find(x => x.id === 'gitcode:prompt-foundry-team')?.promptBody).toContain('完整团队提示词')
+    expect(saved.find(x => x.id === 'gitcode:solo')?.promptBody).toBe('单专家完整提示词')
+  })
+
+  it('fetchHubJson surfaces clean HTTP error on plain-text 404/500 instead of Unexpected token', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('not found', { status: 404, statusText: 'Not Found' })))
+    await expect(fetchHubJson('/api/yunwork/resources/uninstall', { method: 'POST' }))
+      .rejects.toThrow('HTTP 404: not found')
   })
 
   it('rejects ZIP archive whose local header declared uncompressed size exceeds 50MB before inflating', async () => {

@@ -28,6 +28,14 @@ export const YUNWORK_ROUTES = {
   resources: '/api/yunwork/resources',
   /** POST: install or configure one capability hub resource into the active profile. */
   resourceInstall: '/api/yunwork/resources/install',
+  /** POST: uninstall one capability hub resource from the active profile. */
+  resourceUninstall: '/api/yunwork/resources/uninstall',
+  /** POST: attach an installed expert/team to a session. */
+  hubAttach: '/api/yunwork/hub/attach',
+  /** POST: detach an expert/team from a session. */
+  hubDetach: '/api/yunwork/hub/detach',
+  /** GET: read active attachments for a session. */
+  hubAttachments: '/api/yunwork/hub/attachments',
   /**
    * GET: a read-only report of where the contract, the profile, the credential and the route really are. Every route
    * lives under `/api`, which is the only prefix the Host's web transport owns (dsh-client-connection `API_PATH`), so a
@@ -290,4 +298,15 @@ export interface YunworkConversationMessagesPage {
   readonly revision: number
   readonly items: readonly YunworkConversationMessage[]
   readonly hasMore: boolean
+}
+
+export interface YunworkHubAttachment {
+  readonly id: string
+  readonly name: string
+  readonly kind: 'expert' | 'team'
+}
+
+export interface YunworkHubAttachmentsResponse {
+  readonly sessionId: string
+  readonly expert?: YunworkHubAttachment
 }

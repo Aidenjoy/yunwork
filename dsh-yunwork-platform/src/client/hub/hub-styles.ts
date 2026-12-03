@@ -1,110 +1,51 @@
 const HUB_STYLES = `
-button.yunHubLauncher {
-  flex: none;
-  box-sizing: border-box;
-  width: calc(100% + 4px);
-  height: 42px;
-  margin: 4px -2px;
-  padding: 0 10px 0 8px;
-  gap: 8px;
-  justify-content: flex-start;
-  overflow: hidden;
-  border-radius: 12px;
-  white-space: nowrap;
-}
-
-button.yunHubLauncher[data-wide='true'] {
-  justify-content: flex-start;
-}
-
-button.yunHubLauncher[data-wide='false'] {
-  width: 36px;
-  height: 36px;
-  margin: 8px 0 10px;
-  justify-content: center;
-  gap: 0;
-  padding: 0;
-  border-radius: 50%;
-}
-
-.yunHubOverlay {
-  position: fixed;
-  inset: 0;
-  z-index: 1000;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 24px;
-  pointer-events: auto;
-  -webkit-app-region: no-drag;
-}
-
-html[data-platform='darwin'] .yunHubOverlay {
-  padding: max(44px, env(safe-area-inset-top, 0px)) 24px 24px;
-}
-
-.yunHubMask {
-  position: absolute;
-  inset: 0;
-  border: 0;
-  background: var(--dsw-alias-bg-mask-1, rgba(0, 0, 0, 0.45));
-  backdrop-filter: var(--dsw-mask-blur, blur(6px));
-  -webkit-app-region: no-drag;
-}
-
-.yunHubPanel {
-  position: relative;
-  z-index: 1;
+.yunHubPage {
   display: flex;
   flex-direction: column;
-  width: min(920px, 100%);
-  height: min(720px, calc(100vh - 80px));
-  max-height: calc(100vh - 80px);
-  min-width: 0;
+  width: 100%;
+  height: 100%;
   min-height: 0;
-  overflow: hidden;
-  border: 1px solid var(--dsw-alias-border-inverted, rgba(255, 255, 255, 0.12));
-  border-radius: 20px;
-  background: var(--dsw-alias-bg-layer-2, #fff);
-  color: var(--dsw-alias-label-primary, #111);
-  box-shadow: var(--dsw-shadow-lv3, 0 20px 48px rgba(0, 0, 0, 0.24));
+  background: var(--dsw-alias-bg-page, var(--dsw-alias-bg-l1, #fff));
+  color: var(--dsw-alias-label-primary, #1f2329);
   -webkit-app-region: no-drag;
+}
+
+html[data-platform='darwin'] .yunHubPage {
+  padding-top: max(12px, env(safe-area-inset-top, 0px));
 }
 
 .yunHubHeader {
-  flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
-  padding: 18px 20px 14px 24px;
-  border-bottom: 1px solid var(--dsw-alias-border-l1, rgba(128, 128, 128, 0.16));
-  -webkit-app-region: no-drag;
-}
-
-.yunHubHeader button {
-  -webkit-app-region: no-drag;
+  padding: 16px 24px 12px;
+  border-bottom: 1px solid var(--dsw-alias-border-l1, rgba(0, 0, 0, 0.08));
 }
 
 .yunHubHeader h1 {
   margin: 0;
-  font-size: 16px;
+  font-size: 18px;
   font-weight: 600;
 }
 
 .yunHubHeader p {
-  margin: 3px 0 0;
+  margin: 4px 0 0;
   font-size: 12px;
-  color: var(--dsw-alias-label-secondary, #666);
+  color: var(--dsw-alias-label-secondary, #646a73);
+}
+
+.yunHubHeaderActions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
 }
 
 .yunHubToolbar {
-  flex: none;
   display: flex;
   flex-direction: column;
   gap: 10px;
   padding: 12px 24px;
-  border-bottom: 1px solid var(--dsw-alias-border-l1, rgba(128, 128, 128, 0.12));
+  border-bottom: 1px solid var(--dsw-alias-border-l1, rgba(0, 0, 0, 0.08));
 }
 
 .yunHubTabsRow {
@@ -117,7 +58,6 @@ html[data-platform='darwin'] .yunHubOverlay {
 
 .yunHubTabs {
   display: flex;
-  align-items: center;
   gap: 6px;
   flex-wrap: wrap;
 }
@@ -131,26 +71,37 @@ html[data-platform='darwin'] .yunHubOverlay {
 
 .yunHubSearchInput {
   flex: 1;
-  min-width: 180px;
-  height: 32px;
+  min-width: 200px;
+  height: 34px;
   padding: 0 12px;
-  border-radius: 8px;
-  border: 1px solid var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.25));
-  background: var(--dsw-alias-bg-base, transparent);
+  border-radius: var(--dsw-radius-md, 8px);
+  border: 1px solid var(--dsw-alias-border-l1, rgba(0, 0, 0, 0.12));
+  background: var(--dsw-alias-bg-l2, #f7f8fa);
   color: inherit;
   font-size: 13px;
+  outline: none;
+}
+
+.yunHubNotice {
+  font-size: 12px;
+  color: var(--dsw-alias-brand-primary, #2D97D3);
 }
 
 .yunHubBody {
   flex: 1;
-  min-height: 0;
-  overflow: auto;
-  padding: 18px 24px 24px;
+  overflow-y: auto;
+  padding: 16px 24px 24px;
+}
+
+.yunHubEmpty {
+  text-align: center;
+  padding: 48px 16px;
+  color: var(--dsw-alias-label-secondary, #646a73);
 }
 
 .yunHubGrid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
   gap: 14px;
 }
 
@@ -160,15 +111,16 @@ html[data-platform='darwin'] .yunHubOverlay {
   justify-content: space-between;
   gap: 12px;
   padding: 14px;
-  border-radius: 14px;
-  border: 1px solid var(--dsw-alias-border-l1, rgba(128, 128, 128, 0.18));
-  background: var(--dsw-alias-bg-layer-1, rgba(128, 128, 128, 0.04));
+  border-radius: var(--dsw-radius-lg, 12px);
+  border: 1px solid var(--dsw-alias-border-l1, rgba(0, 0, 0, 0.08));
+  background: var(--dsw-alias-bg-l2, rgba(0, 0, 0, 0.02));
   cursor: pointer;
-  transition: border-color 140ms ease, transform 140ms ease;
+  transition: border-color 0.15s ease, background 0.15s ease;
 }
 
 .yunHubCard:hover {
   border-color: var(--dsw-alias-brand-primary, #2D97D3);
+  background: var(--dsw-alias-interactive-bg-hover, rgba(0, 0, 0, 0.03));
 }
 
 .yunHubCardHead {
@@ -178,16 +130,17 @@ html[data-platform='darwin'] .yunHubOverlay {
 }
 
 .yunHubIcon {
-  flex: none;
   width: 36px;
   height: 36px;
   border-radius: 10px;
-  display: grid;
-  place-items: center;
-  font-size: 14px;
+  background: var(--dsw-alias-interactive-bg-hover, rgba(45, 151, 211, 0.12));
+  color: var(--dsw-alias-brand-primary, #2D97D3);
+  display: flex;
+  align-items: center;
+  justify-content: center;
   font-weight: 600;
-  background: rgba(45, 151, 211, 0.14);
-  color: #2D97D3;
+  font-size: 15px;
+  flex-shrink: 0;
   overflow: hidden;
 }
 
@@ -198,14 +151,14 @@ html[data-platform='darwin'] .yunHubOverlay {
 }
 
 .yunHubSummary {
-  margin: 6px 0 0;
   font-size: 12px;
   line-height: 1.5;
-  color: var(--dsw-alias-label-secondary, #666);
+  color: var(--dsw-alias-label-secondary, #646a73);
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
+  margin: 8px 0 0;
 }
 
 .yunHubCardFoot {
@@ -215,35 +168,152 @@ html[data-platform='darwin'] .yunHubOverlay {
   gap: 8px;
 }
 
-.yunHubDetailBackdrop {
+.yunHubDrawerMask {
   position: fixed;
   inset: 0;
-  z-index: 1010;
+  z-index: 1000;
+  background: var(--dsw-alias-bg-mask-1, rgba(0, 0, 0, 0.35));
   display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 24px;
-  background: rgba(0, 0, 0, 0.45);
+  justify-content: flex-end;
   -webkit-app-region: no-drag;
 }
 
-.yunHubDetailPanel {
-  width: min(560px, 100%);
-  max-height: calc(100vh - 96px);
-  overflow: auto;
-  border-radius: 16px;
-  padding: 20px;
-  background: var(--dsw-alias-bg-layer-2, #fff);
-  border: 1px solid var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.2));
-  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.28);
+.yunHubDrawer {
+  width: min(460px, 100vw);
+  height: 100%;
+  background: var(--dsw-alias-bg-l1, #fff);
+  border-left: 1px solid var(--dsw-alias-border-l1, rgba(0, 0, 0, 0.1));
+  display: flex;
+  flex-direction: column;
+  box-shadow: var(--dsw-elevation-panel, -8px 0 24px rgba(0, 0, 0, 0.16));
+}
+
+.yunHubDrawerHead {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  padding: 18px 20px 14px;
+  border-bottom: 1px solid var(--dsw-alias-border-l1, rgba(0, 0, 0, 0.08));
+}
+
+.yunHubDrawerBody {
+  flex: 1;
+  overflow-y: auto;
+  padding: 18px 20px;
+}
+
+.yunHubDrawerFoot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 14px 20px;
+  border-top: 1px solid var(--dsw-alias-border-l1, rgba(0, 0, 0, 0.08));
+}
+
+.yunHubPre {
+  margin: 0;
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--dsw-alias-bg-l2, #f5f6f8);
+  font-size: 12px;
+  overflow-x: auto;
+}
+
+.yunComposerDock {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.yunExpertChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  background: var(--dsw-alias-interactive-bg-hover, rgba(45, 151, 211, 0.12));
+  color: var(--dsw-alias-label-primary, #1f2329);
+}
+
+.yunExpertChipClose {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  padding: 0;
+}
+
+.yunPickerOverlay {
+  width: 320px;
+  max-height: 280px;
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--dsw-radius-lg, 12px);
+  border: 1px solid var(--dsw-alias-border-l1, rgba(0, 0, 0, 0.1));
+  background: var(--dsw-specific-menu, var(--dsw-alias-bg-l1, #fff));
+  box-shadow: var(--dsw-elevation-panel, 0 8px 24px rgba(0, 0, 0, 0.16));
+  overflow: hidden;
+}
+
+.yunPickerHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--dsw-alias-border-l1, rgba(0, 0, 0, 0.08));
+  font-size: 13px;
+}
+
+.yunPickerList {
+  overflow-y: auto;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.yunPickerItem {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.yunPickerItem:hover {
+  background: var(--dsw-alias-interactive-bg-hover, rgba(0, 0, 0, 0.05));
+}
+
+.yunPickerKind {
+  font-size: 11px;
+  color: var(--dsw-alias-label-secondary, #646a73);
+}
+
+.yunPickerEmpty {
+  padding: 20px 14px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary, #646a73);
 }
 `
 
 export function installHubStyles (): () => void {
   if (typeof document === 'undefined') return () => {}
+  const id = 'yunwork-hub-styles'
+  if (document.getElementById(id)) return () => {}
   const style = document.createElement('style')
-  style.dataset.plugin = 'dsh-yunwork-platform/hub'
+  style.id = id
   style.textContent = HUB_STYLES
-  document.head.append(style)
-  return () => style.remove()
+  document.head.appendChild(style)
+  return () => { style.remove() }
 }
