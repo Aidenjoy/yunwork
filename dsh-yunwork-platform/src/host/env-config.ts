@@ -89,6 +89,20 @@ export interface YunworkConfig {
   readonly env: string
   readonly productVersion?: string
   readonly upstreamVersion?: string
+  readonly anywhereServerUrl?: string
+  readonly anywhereWebUrl?: string
+}
+
+export function resolveResourcesBaseUrl (config: { readonly anywhereServerUrl?: string | undefined; readonly updateFeedUrl?: string | null | undefined }): string | undefined {
+  if (config.anywhereServerUrl) return normalizeBaseUrl(config.anywhereServerUrl)
+  if (config.updateFeedUrl) {
+    try {
+      return new URL(config.updateFeedUrl).origin
+    } catch {
+      return undefined
+    }
+  }
+  return undefined
 }
 
 /** A deployment fact that is absent or unusable; the message names the field and how to supply it. */
@@ -144,6 +158,8 @@ const runtimeFileSchema = z.object({
   env: z.string().min(1),
   productVersion: z.string().min(1).optional(),
   upstreamVersion: z.string().min(1).optional(),
+  anywhereServerUrl: z.string().min(1).optional(),
+  anywhereWebUrl: z.string().min(1).optional(),
   // Strictly validate only the required fields consumed by this plugin; strip/allow extra shared contract fields
   // (e.g. `anywhere*`, update feed, market source) added by other modules in the v2 runtime contract.
 })

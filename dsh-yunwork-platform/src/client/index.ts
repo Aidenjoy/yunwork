@@ -10,6 +10,10 @@ import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import { YunworkAccountSection, YunworkUserIcon } from './section.tsx'
 import { registerYunworkEntries } from './entries.tsx'
 import { installYunworkStyles } from './styles.ts'
+import { createHubViewStore } from './hub/hub-store.ts'
+import { installHubStyles } from './hub/hub-styles.ts'
+import { HubLauncher } from './hub/HubLauncher.tsx'
+import { HubOverlay } from './hub/HubOverlay.tsx'
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface LocaleNamespaceMap {
@@ -75,4 +79,19 @@ export function apply (ctx: Context): void {
     name: 'settings.section', id: SECTION_ID, order: -10, locale: 'yunwork', label: () => t('title'), inject: () => ({}),
   }, YunworkAccountSection))
   registerYunworkEntries(ctx, { label: () => t('title') })
+  const hubStore = createHubViewStore()
+  ctx.effect(() => installHubStyles(), 'yunwork: hub styles')
+  ctx.slots.inject('sidebar.footer.action', () => ctx.slots.register({
+    name: 'sidebar.footer.action',
+    id: 'yunwork-hub',
+    order: 15,
+    label: () => '专家·技能·连接器',
+    inject: () => ({ store: hubStore }),
+  } as never, HubLauncher as never))
+  ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+    name: 'shell.overlay',
+    id: 'yunwork-hub',
+    order: 15,
+    inject: () => ({ store: hubStore }),
+  } as never, HubOverlay as never))
 }

@@ -12,7 +12,8 @@ import z from '@deepseek-ai/schemastery'
 import { YUNWORK_ROUTES, type YunworkProblem, type YunworkReply } from './shared.ts'
 import { YunworkAccount } from './host/account.ts'
 import { collectDiagnostics } from './host/diagnostics.ts'
-import { YunworkConfigError, loadRuntimeConfig, type YunworkConfig } from './host/env-config.ts'
+import { YunworkConfigError, loadRuntimeConfig, resolveResourcesBaseUrl, type YunworkConfig } from './host/env-config.ts'
+import { YunworkResourcesService } from './host/resources.ts'
 import { PI_AI_ENTRY, installYunworkModelDiscovery, type LlmDiscoveryService } from './host/models.ts'
 import { YunworkSettings } from './host/settings.ts'
 import { YunworkShell, desktopSignInShell } from './host/shell.ts'
@@ -131,6 +132,22 @@ function installYunworkAccount (ctx: Context, config: Config, settings: YunworkS
       }
     }
 
+    let activeProfileDir: string | undefined = (inner as unknown as { profileContext?: { dir?: string } }).profileContext?.dir
+    ;(inner as unknown as { inject: (deps: string[], fn: (ctx: { profileContext?: { dir?: string } }) => void) => void }).inject(['profileContext'], (pCtx) => {
+      activeProfileDir = pCtx.profileContext?.dir ?? activeProfileDir
+    })
+    const resources = new YunworkResourcesService(
+      () => resolveResourcesBaseUrl(runtime),
+      (inner as unknown as { settings: import('./host/resources.js').SettingsMutator }).settings,
+      () => activeProfileDir ?? (inner as unknown as { profileContext?: { dir?: string } }).profileContext?.dir,
+    )
+    ;(inner as unknown as { inject: (deps: string[], fn: (ctx: { agentPresets?: import('./host/resources.js').AgentPresetRegistry; on: (ev: string, cb: () => void) => void }) => void) => void }).inject(['agentPresets'], (apCtx) => {
+      if (apCtx.agentPresets) {
+        resources.setAgentPresets(apCtx.agentPresets)
+        void resources.hydratePresets()
+        apCtx.on('dispose', () => resources.disposePresets())
+      }
+    })
     const routes: [string, 'GET' | 'POST', (body: Record<string, unknown>, request: Request) => Promise<unknown>][] = [
       [YUNWORK_ROUTES.state, 'GET', async () => undefined],
       [YUNWORK_ROUTES.signIn, 'POST', () => current.signIn()],
@@ -168,6 +185,19 @@ function installYunworkAccount (ctx: Context, config: Config, settings: YunworkS
           ...(Number.isInteger(limit) && limit > 0 ? { limit } : {}),
         })
       }],
+      [YUNWORK_ROUTES.resources, 'GET', (_body, request) => {
+        const url = new URL(request.url)
+        return resources.listResources({
+          ...(url.searchParams.get('kind') ? { kind: url.searchParams.get('kind')! } : {}),
+          ...(url.searchParams.get('q') ? { q: url.searchParams.get('q')! } : {}),
+          ...(url.searchParams.get('category') ? { category: url.searchParams.get('category')! } : {}),
+          ...(url.searchParams.get('recommended') === 'true' ? { recommended: true } : {}),
+          ...(url.searchParams.get('limit') ? { limit: Number(url.searchParams.get('limit')) } : {}),
+          ...(url.searchParams.get('offset') ? { offset: Number(url.searchParams.get('offset')) } : {}),
+          ...(url.searchParams.get('refresh') === '1' ? { refresh: true } : {}),
+        })
+      }],
+      [YUNWORK_ROUTES.resourceInstall, 'POST', body => resources.installResource(body as unknown as Parameters<YunworkResourcesService['installResource']>[0])],
     ]
     for (const [path, method, run] of routes) {
       inner.connection.fetch.register({ path, methods: [method], requestBody: 'buffered', fetch: (request: Request) => act(request, body => run(body, request)) })

@@ -24,6 +24,10 @@ export const YUNWORK_ROUTES = {
   conversations: '/api/yunwork/conversations',
   /** GET: paginated messages for one cloud conversation. */
   conversationMessages: '/api/yunwork/conversation-messages',
+  /** GET: list capability hub resources (expert/team/skill/connector). */
+  resources: '/api/yunwork/resources',
+  /** POST: install or configure one capability hub resource into the active profile. */
+  resourceInstall: '/api/yunwork/resources/install',
   /**
    * GET: a read-only report of where the contract, the profile, the credential and the route really are. Every route
    * lives under `/api`, which is the only prefix the Host's web transport owns (dsh-client-connection `API_PATH`), so a
@@ -34,6 +38,48 @@ export const YUNWORK_ROUTES = {
 
 /** The credential reference the model route reads its key from; `llm-pi-ai` resolves it per request. */
 export const YUNWORK_API_KEY_REF = 'YUNWORK_API_KEY'
+
+export type YunworkResourceKind = 'expert' | 'team' | 'skill' | 'connector'
+
+export interface YunworkResourceServer {
+  readonly name?: string
+  readonly url?: string
+  readonly transport?: string
+  readonly headers?: Readonly<Record<string, string>>
+}
+
+export interface YunworkResourceItem {
+  readonly id: string
+  readonly kind: YunworkResourceKind
+  readonly name: string
+  readonly summary?: string
+  readonly description?: string
+  readonly category?: string
+  readonly icon?: string
+  readonly version?: string
+  readonly vendor?: string
+  readonly source?: string
+  readonly recommended?: boolean
+  readonly tags?: readonly string[]
+  readonly address?: string
+  readonly servers?: readonly YunworkResourceServer[]
+  readonly expertType?: string
+  readonly teamInfo?: unknown
+  readonly installed?: boolean
+}
+
+export interface YunworkResourcesResponse {
+  readonly items: readonly YunworkResourceItem[]
+  readonly total: number
+}
+
+export interface YunworkResourceInstallResult {
+  readonly ok: boolean
+  readonly action: 'installed' | 'open-external'
+  readonly targetPath?: string
+  readonly url?: string
+  readonly message?: string
+}
 
 /** Why something the page asked for did not happen. */
 export type YunworkProblemCode =
