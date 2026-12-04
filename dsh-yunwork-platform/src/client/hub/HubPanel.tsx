@@ -30,6 +30,50 @@ function hasValidConnectorUrl (item: YunworkResourceItem): boolean {
   return (item.servers ?? []).some(s => typeof s.url === 'string' && /^https?:\/\//i.test(s.url.trim()))
 }
 
+interface NormalizedTeamMember {
+  readonly name: string
+  readonly role?: string
+  readonly description?: string
+}
+
+function normalizeTeamMembers (teamInfo: unknown): NormalizedTeamMember[] {
+  if (teamInfo == null) return []
+  let rawList: unknown[] = []
+  if (Array.isArray(teamInfo)) {
+    rawList = teamInfo
+  } else if (typeof teamInfo === 'object') {
+    const obj = teamInfo as Record<string, unknown>
+    const candidate = obj.members ?? obj.agents ?? obj.roles
+    if (Array.isArray(candidate)) rawList = candidate
+  }
+  const out: NormalizedTeamMember[] = []
+  for (let i = 0; i < rawList.length; i += 1) {
+    const entry = rawList[i]
+    if (typeof entry === 'string' && entry.trim()) {
+      out.push({ name: entry.trim() })
+    } else if (entry && typeof entry === 'object') {
+      const rec = entry as Record<string, unknown>
+      const name = typeof rec.name === 'string' && rec.name.trim()
+        ? rec.name.trim()
+        : typeof rec.id === 'string' && rec.id.trim()
+          ? rec.id.trim()
+          : `成员 #${i + 1}`
+      const role = typeof rec.role === 'string' && rec.role.trim()
+        ? rec.role.trim()
+        : typeof rec.title === 'string' && rec.title.trim()
+          ? rec.title.trim()
+          : undefined
+      const description = typeof rec.description === 'string' && rec.description.trim()
+        ? rec.description.trim()
+        : typeof rec.summary === 'string' && rec.summary.trim()
+          ? rec.summary.trim()
+          : undefined
+      out.push({ name, role, description })
+    }
+  }
+  return out
+}
+
 export function HubPanelIcon () {
   return <IconAppsAddOutlineRegular size={16} />
 }
@@ -54,6 +98,7 @@ export function HubPanel ({ getActiveSessionId, onAttachmentChanged }: HubPanelP
   const [busyId, setBusyId] = useState<string | undefined>()
   const [notice, setNotice] = useState<string | undefined>()
   const [selected, setSelected] = useState<YunworkResourceItem | undefined>()
+  const [copiedKey, setCopiedKey] = useState<string | undefined>()
   const [refreshNonce, setRefreshNonce] = useState(0)
   const pendingRefreshRef = useRef(false)
   const requestSeqRef = useRef(0)
@@ -355,15 +400,74 @@ export function HubPanel ({ getActiveSessionId, onAttachmentChanged }: HubPanelP
               {selected.kind === 'connector' && selected.servers && selected.servers.length > 0 && (
                 <div>
                   <h3 style={{ fontSize: 13, marginBottom: 8 }}>MCP 服务配置</h3>
-                  <pre className="yunHubPre">{JSON.stringify(selected.servers, null, 2)}</pre>
+                  <div className="yunHubDetailList">
+                    {selected.servers.map((srv, idx) => {
+                      const srvName = typeof srv.name === 'string' && srv.name.trim() ? srv.name.trim() : `MCP 服务 #${idx + 1}`
+                      const transport = typeof srv.transport === 'string' && srv.transport.trim() ? srv.transport.trim() : 'streamable-http'
+                      const srvUrl = typeof srv.url === 'string' ? srv.url.trim() : ''
+                      const copyId = `${selected.id}:srv:${idx}`
+                      return (
+                        <div key={copyId} className="yunHubDetailCard">
+                          <div className="yunHubDetailCardHead">
+                            <strong style={{ fontSize: 13 }}>{srvName}</strong>
+                            <Tag>{transport}</Tag>
+                          </div>
+                          {srvUrl ? (
+                            <div className="yunHubDetailUrlRow">
+                              <code className="yunHubDetailUrl">{srvUrl}</code>
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => {
+                                  void navigator.clipboard?.writeText(srvUrl).then(() => {
+                                    setCopiedKey(copyId)
+                                    setTimeout(() => setCopiedKey(prev => (prev === copyId ? undefined : prev)), 1500)
+                                  }).catch(() => {})
+                                }}
+                              >
+                                {copiedKey === copyId ? '已复制' : '复制地址'}
+                              </Button>
+                            </div>
+                          ) : (
+                            <div className="yunHubDetailMuted">未提供服务端点 URL，暂不支持直连</div>
+                          )}
+                        </div>
+                      )
+                    })}
+                  </div>
+                  <details className="yunHubRawDetails">
+                    <summary>查看原始配置</summary>
+                    <pre className="yunHubPre">{JSON.stringify(selected.servers, null, 2)}</pre>
+                  </details>
                 </div>
               )}
-              {selected.kind === 'team' && selected.teamInfo != null && (
-                <div>
-                  <h3 style={{ fontSize: 13, marginBottom: 8 }}>专家团成员</h3>
-                  <pre className="yunHubPre">{JSON.stringify(selected.teamInfo, null, 2)}</pre>
-                </div>
-              )}
+              {selected.kind === 'team' && selected.teamInfo != null && (() => {
+                const members = normalizeTeamMembers(selected.teamInfo)
+                return (
+                  <div>
+                    <h3 style={{ fontSize: 13, marginBottom: 8 }}>专家团成员</h3>
+                    {members.length > 0 ? (
+                      <div className="yunHubDetailList">
+                        {members.map((m, idx) => (
+                          <div key={`${selected.id}:member:${idx}`} className="yunHubDetailCard">
+                            <div className="yunHubDetailCardHead">
+                              <strong style={{ fontSize: 13 }}>{m.name}</strong>
+                              {m.role && <Tag>{m.role}</Tag>}
+                            </div>
+                            {m.description && <p className="yunHubDetailMuted" style={{ margin: '6px 0 0' }}>{m.description}</p>}
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="yunHubDetailMuted">暂无结构化成员信息</div>
+                    )}
+                    <details className="yunHubRawDetails">
+                      <summary>查看原始配置</summary>
+                      <pre className="yunHubPre">{JSON.stringify(selected.teamInfo, null, 2)}</pre>
+                    </details>
+                  </div>
+                )
+              })()}
             </div>
 
             <footer className="yunHubDrawerFoot">

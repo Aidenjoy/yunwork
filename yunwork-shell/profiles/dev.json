@@ -1,8 +1,8 @@
 {
-  "apiBaseUrl": "http://127.0.0.1:3000",
-  "authBaseUrl": "http://127.0.0.1:3000",
+  "apiBaseUrl": "https://token.yundashi.com",
+  "authBaseUrl": "https://token.yundashi.com",
   "insecure": true,
-  "updateFeedUrl": "http://127.0.0.1:5174/api/v2/releases/latest",
-  "anywhereServerUrl": "http://127.0.0.1:5174",
-  "anywhereWebUrl": "http://127.0.0.1:5174"
+  "updateFeedUrl": "https://agent.yundashi.com/api/v2/releases/latest",
+  "anywhereServerUrl": "https://agent.yundashi.com",
+  "anywhereWebUrl": "https://agent.yundashi.com"
 }

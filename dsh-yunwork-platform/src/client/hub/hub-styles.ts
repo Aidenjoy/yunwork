@@ -219,6 +219,61 @@ html[data-platform='darwin'] .yunHubPage {
   overflow-x: auto;
 }
 
+.yunHubDetailList {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.yunHubDetailCard {
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--dsw-alias-border-l1, rgba(0, 0, 0, 0.08));
+  background: var(--dsw-alias-bg-l2, rgba(0, 0, 0, 0.02));
+}
+
+.yunHubDetailCardHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.yunHubDetailUrlRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.yunHubDetailUrl {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  word-break: break-all;
+  color: var(--dsw-alias-label-secondary, #646a73);
+}
+
+.yunHubDetailMuted {
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--dsw-alias-label-secondary, #646a73);
+}
+
+.yunHubRawDetails {
+  margin-top: 10px;
+}
+
+.yunHubRawDetails > summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary, #646a73);
+  margin-bottom: 6px;
+}
+
 .yunComposerDock {
   display: inline-flex;
   align-items: center;
