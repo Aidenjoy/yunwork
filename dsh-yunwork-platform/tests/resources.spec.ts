@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -281,7 +281,7 @@ describe('YunworkResourcesService', () => {
     expect(list).toEqual([
       { name: 'brief-compose', label: 'brief-compose', description: '写简报', value: 's1' },
     ])
-    expect(registered!.onPick({ candidate: list[0]! })).toEqual({ text: '/brief-compose ' })
+    expect(registered!.onPick({ candidate: list[0]! })).toEqual({ text: '/s1 ' })
   })
 
   it('downloads and installs GitCode /tree skill directory without open-external', async () => {
@@ -397,5 +397,137 @@ describe('YunworkResourcesService', () => {
       name: 'Zip Bomb',
       address: 'https://example.com/bomb.zip',
     })).rejects.toThrow('ZIP archive exceeds uncompressed size limit')
+  })
+
+  it('formats ComposerDock button presentation dynamically for expert, team, and skills', async () => {
+    const {
+      getComposerButtonPresentation,
+      getActiveComposerSessionId,
+      getComposerDockSnapshot,
+      notifyComposerDockChanged,
+      reportComposerSession,
+      toggleComposerPicker,
+    } = await import('../src/client/hub/hub-http.js')
+
+    reportComposerSession('sess-demo-1')
+    expect(getActiveComposerSessionId()).toBe('sess-demo-1')
+    toggleComposerPicker(true)
+    expect(getComposerDockSnapshot().open).toBe(true)
+    const revBefore = getComposerDockSnapshot().revision
+    notifyComposerDockChanged()
+    expect(getComposerDockSnapshot().revision).toBe(revBefore + 1)
+
+    expect(getComposerButtonPresentation(undefined, 0).label).toBe('专家')
+    expect(getComposerButtonPresentation(undefined, 2).label).toBe('专家 · 2 技能')
+
+    const expertPres = getComposerButtonPresentation({ id: 'e1', name: '营销文案专家', kind: 'expert' }, 0)
+    expect(expertPres.label).toBe('营销文案专家')
+    expect(expertPres.title).toContain('当前专家：营销文案专家')
+
+    const teamPres = getComposerButtonPresentation({ id: 't1', name: '增长专家团', kind: 'team' }, 3)
+    expect(teamPres.label).toBe('增长专家团 · 3 技能')
+    expect(teamPres.title).toContain('当前专家团：增长专家团')
+  })
+
+  it('lists locally installed teams, experts, and skills without cloud dependency', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'yunwork-local-installed-'))
+    const settings = createMemorySettings()
+    const service = new YunworkResourcesService(() => undefined, settings as never, () => dir, { includeGlobalSkillRoots: false })
+
+    writeFileSync(join(dir, '.yunwork-hub-presets.json'), JSON.stringify([
+      { id: 't-local', name: 'AICoding 架构专家团', description: '架构团队', order: 100, plugins: [] },
+    ]), 'utf8')
+    mkdirSync(join(dir, 'skills', 'wecom-cli'), { recursive: true })
+    writeFileSync(join(dir, 'skills', 'wecom-cli', 'SKILL.md'), '# wecom-cli', 'utf8')
+
+    const all = await service.listResources({ installed: true })
+    expect(all.items.map(i => `${i.kind}:${i.id}`)).toEqual(['team:t-local', 'skill:wecom-cli'])
+    expect(all.total).toBe(2)
+  })
+
+  it('preselects a team without sessionId and binds it automatically on new session creation', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'yunwork-pending-session-'))
+    const settings = createMemorySettings()
+    const service = new YunworkResourcesService(() => undefined, settings as never, () => dir, { includeGlobalSkillRoots: false })
+
+    writeFileSync(join(dir, '.yunwork-hub-presets.json'), JSON.stringify([
+      { id: 'team-arch', name: 'AICoding 架构专家团', description: '架构团队', order: 1, plugins: [{ config: { prefix: '架构专家团提示词' } }] },
+    ]), 'utf8')
+
+    const attachedPending = await service.sessions.attachExpert('', 'team-arch')
+    expect(attachedPending).toEqual({ id: 'team-arch', name: 'AICoding 架构专家团', kind: 'team' })
+    expect(service.sessions.getAttachments('')).toEqual({
+      sessionId: '',
+      expert: { id: 'team-arch', name: 'AICoding 架构专家团', kind: 'team' },
+    })
+
+    const injectedSections: string[] = []
+    const injectedSkills: string[] = []
+    const fakeAgent = {
+      id: 'new-sess-1',
+      ctx: {
+        inject: (deps: readonly string[], fn: (scope: Record<string, unknown>) => void) => {
+          if (deps.includes('systemPrompt')) {
+            fn({
+              systemPrompt: {
+                getSectionOrder: () => 10,
+                section: (def: { name: string; text: () => string }) => {
+                  injectedSections.push(`${def.name}:${def.text()}`)
+                  return () => {}
+                },
+              },
+            })
+          }
+          if (deps.includes('skills')) {
+            fn({
+              skills: {
+                register: (def: { name: string }) => {
+                  injectedSkills.push(def.name)
+                  return () => {}
+                },
+              },
+            })
+          }
+          return () => {}
+        },
+      },
+    }
+
+    service.sessions.flushPendingAttaches(fakeAgent)
+    expect(service.sessions.getAttachments('new-sess-1').expert?.id).toBe('team-arch')
+    expect(service.sessions.getAttachments('').expert).toBeUndefined()
+    expect(injectedSections.some(s => s.includes('架构专家团提示词'))).toBe(true)
+    expect(injectedSkills).toContain('expert-team-arch')
+  })
+
+  it('reads SKILL.md frontmatter and runtime skills into listLocalInstalled without duplicates', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'yunwork-skill-frontmatter-'))
+    const settings = createMemorySettings()
+    const service = new YunworkResourcesService(() => undefined, settings as never, () => dir, { includeGlobalSkillRoots: false })
+
+    mkdirSync(join(dir, 'skills', 'wecom-cli'), { recursive: true })
+    writeFileSync(
+      join(dir, 'skills', 'wecom-cli', 'SKILL.md'),
+      '---\nname: 企业微信 CLI\ndescription: 发送企业微信消息与管理通讯录\n---\n\n正文内容',
+      'utf8',
+    )
+    service.setRuntimeSkillsProvider(() => [
+      { name: 'wecom-cli', description: 'duplicate runtime' },
+      { name: '3chat-growth', description: '私域客户运营技能' },
+    ])
+
+    const res = await service.listResources({ installed: true, kind: 'skill' })
+    expect(res.items.find(i => i.id === 'wecom-cli')).toMatchObject({
+      id: 'wecom-cli',
+      name: '企业微信 CLI',
+      summary: '发送企业微信消息与管理通讯录',
+      installed: true,
+    })
+    expect(res.items.find(i => i.id === '3chat-growth')).toMatchObject({
+      id: '3chat-growth',
+      name: '3chat-growth',
+      summary: '私域客户运营技能',
+      installed: true,
+    })
   })
 })

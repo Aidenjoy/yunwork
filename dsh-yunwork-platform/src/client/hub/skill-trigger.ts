@@ -20,12 +20,15 @@ export function createSkillInputTriggerSource (): SkillTriggerSource {
     trigger: '/',
     name: 'yunwork-hub-skills',
     async candidates (_session, req) {
-      const res = await fetch(`${YUNWORK_ROUTES.resources}?kind=skill&q=${encodeURIComponent(req.query)}&limit=20`, {
+      const res = await fetch(`${YUNWORK_ROUTES.resources}?installed=true&kind=skill`, {
         signal: req.signal,
       })
       const body = await res.json() as { result?: YunworkResourcesResponse }
+      const q = req.query.trim().toLowerCase()
       return (body.result?.items ?? [])
         .filter(item => item.installed === true)
+        .filter(item => !q || item.name.toLowerCase().includes(q) || item.id.toLowerCase().includes(q) || (item.summary ?? item.description ?? '').toLowerCase().includes(q))
+        .slice(0, 20)
         .map(item => ({
           name: item.name,
           label: item.name,
@@ -34,7 +37,8 @@ export function createSkillInputTriggerSource (): SkillTriggerSource {
         }))
     },
     onPick (pick) {
-      return { text: `/${pick.candidate.name} ` }
+      const cmd = pick.candidate.value ?? pick.candidate.name
+      return { text: `/${cmd} ` }
     },
   }
 }

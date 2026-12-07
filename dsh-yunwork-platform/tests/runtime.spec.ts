@@ -433,4 +433,33 @@ describe('the balance the page shows', () => {
     expect(order.isLatest(older)).toBe(false)
     expect(order.isLatest(newer)).toBe(true)
   })
+
+  it('fetches desktop balance with Bearer-only auth and no-cache headers', async () => {
+    const { fetchDesktopBalance } = await import('../src/host/api-client.js')
+    const calls: Array<{ url: string; init?: RequestInit }> = []
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push({ url, init })
+      return new Response(JSON.stringify({
+        success: true,
+        data: { wallet_balance: 9.92, subscriptions: [] },
+      }), { status: 200 })
+    }))
+
+    try {
+      const bal = await fetchDesktopBalance({
+        authBaseUrl: 'https://token.yundashi.com',
+        token: 'tok-123',
+        signal: AbortSignal.timeout(5000),
+      })
+      expect(bal.walletBalance).toBe('9.92')
+      expect(calls).toHaveLength(1)
+      expect(calls[0]?.init?.credentials).toBe('omit')
+      expect(calls[0]?.init?.cache).toBe('no-store')
+      const headers = calls[0]?.init?.headers as Record<string, string>
+      expect(headers.authorization).toBe('Bearer tok-123')
+      expect(headers['cache-control']).toBe('no-cache')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
 })

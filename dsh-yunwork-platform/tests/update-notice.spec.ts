@@ -100,4 +100,39 @@ describe('update-notice', () => {
     expect(failed.showModal).toBe(true)
     expect(failed.errorMessage).toContain('network')
   })
+
+  it('shows modal feedback on manual check when disabled, checking, up-to-date, or error without version', () => {
+    const disabled = deriveUpdateNoticeState({ disabled: true }, undefined, undefined, { manualCheck: true })
+    expect(disabled.showModal).toBe(true)
+    expect(disabled.statusText).toContain('开发环境')
+
+    const checking = deriveUpdateNoticeState({ phase: 'checking' }, undefined, undefined, { manualCheck: true })
+    expect(checking.showModal).toBe(true)
+    expect(checking.busy).toBe(true)
+    expect(checking.statusText).toBe('正在检查更新…')
+
+    const upToDate = deriveUpdateNoticeState({ phase: 'up-to-date' }, undefined, undefined, { currentVersion: '2.1.2', manualCheck: true })
+    expect(upToDate.showModal).toBe(true)
+    expect(upToDate.statusText).toBe('当前已是最新版本（v2.1.2）')
+
+    const errNoVersion = deriveUpdateNoticeState({ phase: 'error', error: 'service' }, undefined, undefined, { manualCheck: true })
+    expect(errNoVersion.showModal).toBe(true)
+    expect(errNoVersion.errorMessage).toContain('检查更新失败')
+  })
+
+  it('invokes DesktopBridge.command when run is absent', async () => {
+    const command = vi.fn(async () => true)
+    const dlRes = await runDesktopUpdateTrigger({ command }, { phase: 'available', version: '2.1.2', installable: true })
+    expect(dlRes).toEqual({ ok: true })
+    expect(command).toHaveBeenCalledWith({ type: 'download-update' })
+  })
+
+  it('treats same or older version as up-to-date rather than available update', () => {
+    const same = deriveUpdateNoticeState({ phase: 'available', version: '2.1.2' }, undefined, undefined, { currentVersion: '2.1.2', manualCheck: true })
+    expect(same.hasUpdate).toBe(false)
+    expect(same.statusText).toBe('当前已是最新版本（v2.1.2）')
+
+    const newer = deriveUpdateNoticeState({ phase: 'available', version: '2.1.3' }, undefined, undefined, { currentVersion: '2.1.2', manualCheck: true })
+    expect(newer.hasUpdate).toBe(true)
+  })
 })

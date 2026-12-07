@@ -13,11 +13,11 @@ import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
-import { isSignInInFlight, latestOnly, sharedOnce, YUNWORK_ROUTES, type YunworkBalanceView, type YunworkProblem, type YunworkReply, type YunworkState } from '../shared.ts'
+import { isSignInInFlight, YUNWORK_ROUTES, type YunworkProblem, type YunworkReply, type YunworkState } from '../shared.ts'
 import { BrandFrame, BrandMark, BrandName, HeroMark } from './Brand.tsx'
 import { LogoutIcon } from './LogoutIcon.tsx'
 import { useDesktopUpdateNotice } from './update-notice.tsx'
-import { callHost, formatCurrency, formatPointsDisplay, notifyYunworkSync, subscribeYunworkSync, YunworkAccountSection } from './section.tsx'
+import { callHost, formatCurrency, formatPointsDisplay, notifyYunworkSync, subscribeYunworkSync, useSharedBalance, YunworkAccountSection } from './section.tsx'
 
 /** The account page's main-column panel and its sidebar row resolve to this id. */
 export const YUNWORK_PANEL_ID = 'yunwork-platform' as MainPanelId
@@ -40,18 +40,13 @@ function YunworkAccountPanel ({ t }: PropsLocale<'yunwork'>) {
  */
 function YunworkSettingsLauncher ({ wide, settingsShortcut, openSettings, t }: PropsRuntime<'settings.launcher'> & PropsLocale<'yunwork'>) {
   const [state, setState] = useState<YunworkState | undefined>(undefined)
-  const [balance, setBalance] = useState<YunworkBalanceView | undefined>(undefined)
+  const { balance, refreshing, refreshBalance, clearBalance } = useSharedBalance()
   const [problem, setProblem] = useState<YunworkProblem | undefined>(undefined)
   const [openMenu, setOpenMenu] = useState(false)
   const [busy, setBusy] = useState(false)
-  const [refreshing, setRefreshing] = useState(false)
   const [copied, setCopied] = useState(false)
   const triggerRef = useRef<HTMLButtonElement | null>(null)
-  const updateNotice = useDesktopUpdateNotice()
-  // The menu, the settings page and a focus event all read the balance; sharing one request keeps the account from
-  // being read several times for one figure, and the ticket stops a late answer from replacing a newer one.
-  const balanceLoader = useRef(sharedOnce<YunworkReply<YunworkBalanceView>>())
-  const balanceOrder = useRef(latestOnly())
+  const updateNotice = useDesktopUpdateNotice(undefined, state?.productVersion)
 
   const apply = useCallback((reply: YunworkReply) => {
     if (reply.state !== undefined) setState(reply.state)
@@ -63,17 +58,8 @@ function YunworkSettingsLauncher ({ wide, settingsShortcut, openSettings, t }: P
   }, [apply])
 
   const loadBalance = useCallback(async () => {
-    const ticket = balanceOrder.current.begin()
-    setRefreshing(true)
-    try {
-      const reply = await balanceLoader.current(() => callHost<YunworkBalanceView>(YUNWORK_ROUTES.balance))
-      // The answer replaces the last one; it is never added to it. Only the newest may be shown, because requests do
-      // not come back in the order they left.
-      if (balanceOrder.current.isLatest(ticket) && reply.result !== undefined) setBalance(reply.result)
-    } finally {
-      if (balanceOrder.current.isLatest(ticket)) setRefreshing(false)
-    }
-  }, [])
+    await refreshBalance()
+  }, [refreshBalance])
 
   useEffect(() => { void load() }, [load, wide])
   useEffect(() => subscribeYunworkSync(() => { void load() }), [load])
@@ -81,11 +67,11 @@ function YunworkSettingsLauncher ({ wide, settingsShortcut, openSettings, t }: P
   const signedIn = state?.account !== undefined
   useEffect(() => {
     if (!signedIn) {
-      setBalance(undefined)
+      clearBalance()
       return
     }
     void loadBalance()
-  }, [signedIn, loadBalance])
+  }, [signedIn, loadBalance, clearBalance])
 
   useEffect(() => {
     if (openMenu && signedIn) void loadBalance()
@@ -212,7 +198,7 @@ function YunworkSettingsLauncher ({ wide, settingsShortcut, openSettings, t }: P
       ) : null}
 
       {shownError !== undefined ? (
-        <div style={{ padding: '4px 6px', fontSize: '12px', color: 'var(--dsw-alias-state-danger-primary, #c0392b)' }}>
+        <div style={{ padding: '4px 6px', fontSize: '12px', color: 'var(--dsw-alias-state-error-primary)' }}>
           {shownError.detail ?? shownError.code}
         </div>
       ) : null}
@@ -247,7 +233,7 @@ function YunworkSettingsLauncher ({ wide, settingsShortcut, openSettings, t }: P
   const readyLabel = isMac ? '打开安装包' : '立即安装并重启'
   const versionBadge = updateNotice.latestVersion !== undefined
     ? (updateNotice.currentVersion ? `v${updateNotice.currentVersion} → v${updateNotice.latestVersion}` : `v${updateNotice.latestVersion}`)
-    : undefined
+    : (updateNotice.currentVersion ? `v${updateNotice.currentVersion}` : undefined)
 
   const updateToast = updateNotice.showModal ? (
     <div className="yw-updateBackdrop" role="dialog" aria-modal="true" aria-label="发现新版本" style={{ WebkitAppRegion: 'no-drag' } as Record<string, unknown>}>
@@ -257,13 +243,15 @@ function YunworkSettingsLauncher ({ wide, settingsShortcut, openSettings, t }: P
             <IconRefreshOutlineRegular size={20} />
           </span>
           <div>
-            <h2 className="yw-updateTitle">发现新版本</h2>
+            <h2 className="yw-updateTitle">{updateNotice.hasUpdate ? '发现新版本' : '检查更新'}</h2>
             {versionBadge !== undefined ? <span className="yw-updateVersionBadge">{versionBadge}</span> : null}
           </div>
         </div>
 
         {updateNotice.notes !== undefined ? (
           <div className="yw-updateNotes">{updateNotice.notes}</div>
+        ) : !updateNotice.hasUpdate && !updateNotice.busy && !updateNotice.errorMessage && updateNotice.statusText !== undefined ? (
+          <div className="yw-updateNotes">{updateNotice.statusText}</div>
         ) : null}
 
         {updateNotice.busy ? (
@@ -289,29 +277,55 @@ function YunworkSettingsLauncher ({ wide, settingsShortcut, openSettings, t }: P
         ) : null}
 
         <div className="yw-updateActions">
-          <button
-            type="button"
-            className="yw-updateSecondaryBtn"
-            style={{ WebkitAppRegion: 'no-drag' } as Record<string, unknown>}
-            onClick={() => { updateNotice.dismissToast() }}
-          >
-            稍后提醒
-          </button>
-          <button
-            type="button"
-            className="yw-updatePrimaryBtn"
-            disabled={updateNotice.busy}
-            style={{ WebkitAppRegion: 'no-drag' } as Record<string, unknown>}
-            onClick={() => { updateNotice.triggerUpdate() }}
-          >
-            {updateNotice.phase === 'ready'
-              ? readyLabel
-              : updateNotice.busy
-                ? '处理中…'
-                : updateNotice.phase === 'error'
-                  ? '重试更新'
-                  : '立即更新'}
-          </button>
+          {updateNotice.hasUpdate ? (
+            <>
+              <button
+                type="button"
+                className="yw-updateSecondaryBtn"
+                style={{ WebkitAppRegion: 'no-drag' } as Record<string, unknown>}
+                onClick={() => { updateNotice.dismissToast() }}
+              >
+                稍后提醒
+              </button>
+              <button
+                type="button"
+                className="yw-updatePrimaryBtn"
+                disabled={updateNotice.busy}
+                style={{ WebkitAppRegion: 'no-drag' } as Record<string, unknown>}
+                onClick={() => { updateNotice.triggerUpdate() }}
+              >
+                {updateNotice.phase === 'ready'
+                  ? readyLabel
+                  : updateNotice.busy
+                    ? '处理中…'
+                    : updateNotice.phase === 'error'
+                      ? '重试更新'
+                      : '立即更新'}
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                className="yw-updateSecondaryBtn"
+                style={{ WebkitAppRegion: 'no-drag' } as Record<string, unknown>}
+                onClick={() => { updateNotice.dismissToast() }}
+              >
+                关闭
+              </button>
+              {updateNotice.errorMessage !== undefined ? (
+                <button
+                  type="button"
+                  className="yw-updatePrimaryBtn"
+                  disabled={updateNotice.busy}
+                  style={{ WebkitAppRegion: 'no-drag' } as Record<string, unknown>}
+                  onClick={() => { updateNotice.checkForUpdates() }}
+                >
+                  重新检查
+                </button>
+              ) : null}
+            </>
+          )}
         </div>
       </div>
     </div>
@@ -367,6 +381,8 @@ function YunworkSettingsLauncher ({ wide, settingsShortcut, openSettings, t }: P
               </span>
               {updateNotice.hasUpdate && updateNotice.latestVersion !== undefined ? (
                 <span className="yw-updateBadge">有新版本 v{updateNotice.latestVersion}</span>
+              ) : updateNotice.currentVersion !== undefined ? (
+                <span className="yw-menuVersion">v{updateNotice.currentVersion}</span>
               ) : null}
             </button>
             <button
@@ -409,7 +425,9 @@ function YunworkSettingsLauncher ({ wide, settingsShortcut, openSettings, t }: P
             id: 'check-updates',
             label: updateNotice.hasUpdate && updateNotice.latestVersion !== undefined
               ? `检查更新 · 有新版本 v${updateNotice.latestVersion}`
-              : '检查更新',
+              : updateNotice.currentVersion !== undefined
+                ? `检查更新 · v${updateNotice.currentVersion}`
+                : '检查更新',
             icon: <IconRefreshOutlineRegular size={16} />,
           },
           { id: 'signin', label: t('signIn'), icon: <IconUserOutlineMedium size={16} />, disabled: busy },

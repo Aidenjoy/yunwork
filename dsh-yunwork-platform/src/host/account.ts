@@ -198,6 +198,9 @@ export class YunworkAccount {
   private notice: YunworkProblem | undefined
   private readonly lifetime = new AbortController()
   private syncInFlight: Promise<void> | undefined
+  private balanceInFlight: Promise<YunworkBalanceView> | undefined
+  private balanceSeq = 0
+  private cachedBalance: YunworkBalanceView | undefined
   private lastSyncedAt = 0
   private syncTimer: ReturnType<typeof setInterval> | undefined
   readonly models: YunworkModels
@@ -305,6 +308,7 @@ export class YunworkAccount {
     return {
       env: this.config.env,
       productName: this.config.productName,
+      ...(this.config.productVersion ? { productVersion: this.config.productVersion } : {}),
       apiBaseUrl: this.config.apiBaseUrl,
       authBaseUrl: this.config.authBaseUrl,
       ...(account === undefined ? {} : { account }),
@@ -314,32 +318,46 @@ export class YunworkAccount {
     }
   }
 
-  /** Fetch wallet balance and active subscription points for the signed-in account. */
-  async getBalance (): Promise<YunworkBalanceView> {
-    const grant = await this.readGrant()
-    if (grant === undefined || this.expired(grant)) throw new YunworkApiError('session-ended')
-    const balance = await fetchDesktopBalance({ authBaseUrl: this.config.authBaseUrl, token: grant.token, signal: this.lifetime.signal })
-    const hasSubscription = balance.subscriptions.length > 0
-    const planTitle = balance.subscriptions.length === 1 ? (balance.subscriptions[0]?.plan_title ?? undefined) : undefined
-    if (balance.subscriptions.some(sub => sub.unlimited === true)) {
-      return {
-        walletBalance: balance.walletBalance,
-        hasSubscription,
-        remainingPoints: '0',
-        totalPoints: '0',
-        unlimited: true,
-        ...(planTitle === undefined ? {} : { planTitle }),
+  /** Fetch wallet balance and active subscription points for the signed-in account (single-flight + sequence guard). */
+  getBalance (): Promise<YunworkBalanceView> {
+    if (this.balanceInFlight !== undefined) return this.balanceInFlight
+    const seq = ++this.balanceSeq
+    const run = (async (): Promise<YunworkBalanceView> => {
+      const grant = await this.readGrant()
+      if (grant === undefined || this.expired(grant)) throw new YunworkApiError('session-ended')
+      const balance = await fetchDesktopBalance({ authBaseUrl: this.config.authBaseUrl, token: grant.token, signal: this.lifetime.signal })
+      const hasSubscription = balance.subscriptions.length > 0
+      const planTitle = balance.subscriptions.length === 1 ? (balance.subscriptions[0]?.plan_title ?? undefined) : undefined
+      let view: YunworkBalanceView
+      if (balance.subscriptions.some(sub => sub.unlimited === true)) {
+        view = {
+          walletBalance: balance.walletBalance,
+          hasSubscription,
+          remainingPoints: '0',
+          totalPoints: '0',
+          unlimited: true,
+          ...(planTitle === undefined ? {} : { planTitle }),
+        }
+      } else {
+        const remaining = balance.subscriptions.reduce((sum, sub) => sum + Number(sub.remaining_points), 0)
+        const total = balance.subscriptions.reduce((sum, sub) => sum + Number(sub.total_points), 0)
+        view = {
+          walletBalance: balance.walletBalance,
+          hasSubscription,
+          remainingPoints: Number.isInteger(remaining) ? String(remaining) : remaining.toFixed(2),
+          totalPoints: Number.isInteger(total) ? String(total) : total.toFixed(2),
+          ...(planTitle === undefined ? {} : { planTitle }),
+        }
       }
-    }
-    const remaining = balance.subscriptions.reduce((sum, sub) => sum + Number(sub.remaining_points), 0)
-    const total = balance.subscriptions.reduce((sum, sub) => sum + Number(sub.total_points), 0)
-    return {
-      walletBalance: balance.walletBalance,
-      hasSubscription,
-      remainingPoints: Number.isInteger(remaining) ? String(remaining) : remaining.toFixed(2),
-      totalPoints: Number.isInteger(total) ? String(total) : total.toFixed(2),
-      ...(planTitle === undefined ? {} : { planTitle }),
-    }
+      if (seq === this.balanceSeq) {
+        this.cachedBalance = view
+      }
+      return this.cachedBalance ?? view
+    })().finally(() => {
+      if (this.balanceInFlight === run) this.balanceInFlight = undefined
+    })
+    this.balanceInFlight = run
+    return run
   }
 
   /** Fetch paginated usage logs for the signed-in account. */
@@ -583,6 +601,9 @@ export class YunworkAccount {
       await this.credentials.deleteRecord(PROFILE_RECORD)
       await this.credentials.deleteRecord(GRANT_RECORD)
       this.notice = undefined
+      this.balanceSeq += 1
+      this.balanceInFlight = undefined
+      this.cachedBalance = undefined
     })
   }
 

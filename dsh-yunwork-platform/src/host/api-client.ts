@@ -97,7 +97,15 @@ export async function fetchDesktopBalance ({ authBaseUrl, token, signal }: {
   readonly signal: AbortSignal
 }): Promise<DesktopBalance> {
   const url = new URL('/api/desktop-auth/balance', authBaseUrl).href
-  const raw = await sendJson(url, { headers: { authorization: `Bearer ${token}` } }, { signal, maxBytes: BALANCE_MAX_BYTES })
+  const raw = await sendJson(url, {
+    credentials: 'omit',
+    cache: 'no-store',
+    headers: {
+      authorization: `Bearer ${token}`,
+      'cache-control': 'no-cache',
+      pragma: 'no-cache',
+    },
+  }, { signal, maxBytes: BALANCE_MAX_BYTES })
   const parsed = checked(balanceEnvelope, raw, 'balance')
   return {
     walletBalance: parsed.data.wallet_balance,
@@ -369,7 +377,14 @@ export async function requestBalance (options: {
 }): Promise<DesktopBalance> {
   const body = await sendJson(`${options.authBaseUrl}/api/desktop-auth/balance`, {
     method: 'GET',
-    headers: { accept: 'application/json', authorization: `Bearer ${options.accessToken}` },
+    credentials: 'omit',
+    cache: 'no-store',
+    headers: {
+      accept: 'application/json',
+      authorization: `Bearer ${options.accessToken}`,
+      'cache-control': 'no-cache',
+      pragma: 'no-cache',
+    },
   }, { signal: options.signal, maxBytes: BALANCE_MAX_BYTES })
   const parsed = checked(balanceEnvelope, body, 'balance response')
   return { walletBalance: parsed.data.wallet_balance, subscriptions: parsed.data.subscriptions ?? [] }

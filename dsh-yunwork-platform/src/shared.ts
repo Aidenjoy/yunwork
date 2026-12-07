@@ -36,6 +36,14 @@ export const YUNWORK_ROUTES = {
   hubDetach: '/api/yunwork/hub/detach',
   /** GET: read active attachments for a session. */
   hubAttachments: '/api/yunwork/hub/attachments',
+  /** GET: list unified connector statuses. */
+  connectorsStatus: '/api/yunwork/connectors/status',
+  /** POST: connect one connector (supports `{ id, ... }` or `/connectors/<id>/connect`). */
+  connectorConnect: '/api/yunwork/connectors/connect',
+  /** POST: disconnect one connector. */
+  connectorDisconnect: '/api/yunwork/connectors/disconnect',
+  /** POST: verify one connector. */
+  connectorVerify: '/api/yunwork/connectors/verify',
   /**
    * GET: a read-only report of where the contract, the profile, the credential and the route really are. Every route
    * lives under `/api`, which is the only prefix the Host's web transport owns (dsh-client-connection `API_PATH`), so a
@@ -177,6 +185,7 @@ export interface YunworkState {
   /** The brand environment this Host runs in: `dev`, `test` or `prod`. */
   readonly env: string
   readonly productName: string
+  readonly productVersion?: string
   /** The gateway origin the model route points at. */
   readonly apiBaseUrl: string
   /** The authorization server origin. */
@@ -309,4 +318,51 @@ export interface YunworkHubAttachment {
 export interface YunworkHubAttachmentsResponse {
   readonly sessionId: string
   readonly expert?: YunworkHubAttachment
+}
+
+export type YunworkConnectorDriverKind = 'mcp-remote' | 'oauth-plugin' | 'skill-cli'
+
+export type YunworkConnectorPhase =
+  | 'disconnected'
+  | 'installing'
+  | 'needs_restart'
+  | 'authorizing'
+  | 'connected'
+  | 'expired'
+  | 'error'
+
+export type YunworkConnectorAuthMode = 'oauth-browser' | 'qr-scan' | 'form' | 'restart-required'
+
+export interface YunworkConnectorFormField {
+  readonly key: string
+  readonly label: string
+  readonly placeholder?: string
+  readonly secret?: boolean
+  readonly required?: boolean
+}
+
+export interface YunworkConnectorAuthPayload {
+  readonly mode: YunworkConnectorAuthMode
+  readonly authUrl?: string
+  readonly qrText?: string
+  readonly expiresAt?: string
+  readonly message?: string
+  readonly formFields?: readonly YunworkConnectorFormField[]
+}
+
+export interface YunworkConnectorState {
+  readonly id: string
+  readonly name: string
+  readonly description: string
+  readonly driver: YunworkConnectorDriverKind
+  readonly status: YunworkConnectorPhase
+  readonly accountName?: string
+  readonly error?: string
+  readonly auth?: YunworkConnectorAuthPayload
+  readonly samplePrompt?: string
+  readonly updatedAt?: string
+}
+
+export interface YunworkConnectorsStatusResponse {
+  readonly items: readonly YunworkConnectorState[]
 }

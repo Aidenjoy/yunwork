@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import https from 'node:https'
+import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import tls from 'node:tls'
 import { inflateRawSync } from 'node:zlib'
@@ -50,6 +51,7 @@ export interface ResourcesQuery {
   readonly q?: string
   readonly category?: string
   readonly recommended?: boolean
+  readonly installed?: boolean
   readonly limit?: number
   readonly offset?: number
   readonly refresh?: boolean
@@ -106,28 +108,77 @@ export function resolveProxyForUrl (target: URL, env: NodeJS.ProcessEnv = proces
 export async function fetchWithProxy (
   urlString: string,
   signal?: AbortSignal,
+  redirectsLeft = 5,
+  extraHeaders?: Record<string, string>,
 ): Promise<{ status: number; contentType: string; body: Buffer }> {
   const url = new URL(urlString)
   const proxyUrl = resolveProxyForUrl(url)
+  const sanitizeRedirectHeaders = (nextUrl: URL): Record<string, string> | undefined => {
+    if (!extraHeaders) return undefined
+    if (nextUrl.origin === url.origin) return extraHeaders
+    const next: Record<string, string> = {}
+    for (const [k, v] of Object.entries(extraHeaders)) {
+      const lower = k.toLowerCase()
+      if (lower === 'authorization' || lower === 'cookie' || lower === 'proxy-authorization') continue
+      next[k] = v
+    }
+    return Object.keys(next).length > 0 ? next : undefined
+  }
   if (!proxyUrl) {
-    const res = await fetch(urlString, {
-      signal: signal ?? AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-      redirect: 'follow',
-    })
-    const arr = new Uint8Array(await res.arrayBuffer())
-    if (arr.byteLength > MAX_DOWNLOAD_BYTES) {
-      throw new Error('Response exceeds maximum allowed size')
+    let currentUrl = urlString
+    let currentHeaders = extraHeaders
+    for (let hop = 0; hop <= redirectsLeft; hop += 1) {
+      const res = await fetch(currentUrl, {
+        ...(currentHeaders ? { headers: currentHeaders } : {}),
+        signal: signal ?? AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        redirect: 'manual',
+      })
+      const loc = res.headers.get('location')
+      if (loc && [301, 302, 303, 307, 308].includes(res.status) && hop < redirectsLeft) {
+        const prev = new URL(currentUrl)
+        const nextUrl = new URL(loc, prev)
+        if (currentHeaders && nextUrl.origin !== prev.origin) {
+          const filtered: Record<string, string> = {}
+          for (const [k, v] of Object.entries(currentHeaders)) {
+            const lower = k.toLowerCase()
+            if (lower === 'authorization' || lower === 'cookie' || lower === 'proxy-authorization') continue
+            filtered[k] = v
+          }
+          currentHeaders = Object.keys(filtered).length > 0 ? filtered : undefined
+        }
+        currentUrl = nextUrl.toString()
+        continue
+      }
+      const arr = new Uint8Array(await res.arrayBuffer())
+      if (arr.byteLength > MAX_DOWNLOAD_BYTES) {
+        throw new Error('Response exceeds maximum allowed size')
+      }
+      return {
+        status: res.status,
+        contentType: (res.headers.get('content-type') ?? '').toLowerCase(),
+        body: Buffer.from(arr),
+      }
     }
-    return {
-      status: res.status,
-      contentType: (res.headers.get('content-type') ?? '').toLowerCase(),
-      body: Buffer.from(arr),
-    }
+    throw new Error('Too many redirects')
   }
 
-  return new Promise((resolvePromise, reject) => {
+  const response = await new Promise<{ status: number; contentType: string; location?: string; body: Buffer }>((resolvePromise, reject) => {
     const proxyTransport = proxyUrl.protocol === 'https:' ? https : http
     const finishResponse = (res: http.IncomingMessage) => {
+      const status = res.statusCode ?? 0
+      const rawLoc = res.headers.location
+      const location = Array.isArray(rawLoc) ? rawLoc[0] : rawLoc
+      if (location && [301, 302, 303, 307, 308].includes(status)) {
+        res.resume()
+        const rawCt = res.headers['content-type']
+        resolvePromise({
+          status,
+          contentType: (Array.isArray(rawCt) ? rawCt[0] : rawCt ?? '').toLowerCase(),
+          location,
+          body: Buffer.alloc(0),
+        })
+        return
+      }
       const chunks: Buffer[] = []
       let total = 0
       res.on('data', (chunk: Buffer) => {
@@ -141,7 +192,7 @@ export async function fetchWithProxy (
       res.on('end', () => {
         const rawCt = res.headers['content-type']
         resolvePromise({
-          status: res.statusCode ?? 0,
+          status,
           contentType: (Array.isArray(rawCt) ? rawCt[0] : rawCt ?? '').toLowerCase(),
           body: Buffer.concat(chunks),
         })
@@ -181,8 +232,17 @@ export async function fetchWithProxy (
         return
       }
       const tlsSocket = tls.connect({ socket, servername: url.hostname })
-      const req = https.request(url, {
+      const req = https.request({
+        hostname: url.hostname,
+        port: url.port || 443,
+        path: `${url.pathname}${url.search}`,
         method: 'GET',
+        agent: false,
+        headers: {
+          ...(extraHeaders ?? {}),
+          host: url.host,
+          'user-agent': 'dsh-yunwork-platform/0.1.0',
+        },
         createConnection: () => tlsSocket,
         signal,
         timeout: REQUEST_TIMEOUT_MS,
@@ -193,6 +253,12 @@ export async function fetchWithProxy (
     connectReq.on('error', reject)
     connectReq.end()
   })
+
+  if (response.location && redirectsLeft > 0) {
+    const nextUrl = new URL(response.location, url)
+    return fetchWithProxy(nextUrl.toString(), signal, redirectsLeft - 1, sanitizeRedirectHeaders(nextUrl))
+  }
+  return { status: response.status, contentType: response.contentType, body: response.body }
 }
 
 function isValidHttpUrl (raw: unknown): raw is string {
@@ -363,6 +429,73 @@ interface AttachedEntry {
   readonly disposeSkill?: () => void
 }
 
+const PENDING_NEW_SESSION_KEY = '__pending__'
+
+interface InstalledSkillMeta {
+  readonly id: string
+  readonly name: string
+  readonly summary?: string
+  readonly icon?: string
+}
+
+const FRIENDLY_SKILL_FALLBACKS: Record<string, { readonly name: string; readonly summary: string }> = {
+  'wecom-cli': { name: '企业微信套件', summary: '发送企业微信消息、查询通讯录与协同办公' },
+  '3chat-customer-growth': { name: '3Chat 私域客户运营', summary: '私域客户标签、跟进与运营分析' },
+}
+
+function parseSkillFrontmatter (
+  mdPath: string,
+  fallbackId: string,
+  metaOverride?: InstalledSkillMeta,
+): { name: string; summary: string; icon?: string } {
+  let content = ''
+  try {
+    content = readFileSync(mdPath, 'utf8')
+  } catch {
+    // ignore unreadable SKILL.md
+  }
+  let fmName = ''
+  let fmDesc = ''
+  let bodyStart = 0
+  const fmMatch = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/.exec(content)
+  if (fmMatch) {
+    bodyStart = fmMatch[0].length
+    for (const line of (fmMatch[1] ?? '').split(/\r?\n/)) {
+      const colonIdx = line.indexOf(':')
+      if (colonIdx <= 0) continue
+      const key = line.slice(0, colonIdx).trim().toLowerCase()
+      const rawVal = line.slice(colonIdx + 1).trim().replace(/^['"]|['"]$/g, '')
+      if (key === 'name' && rawVal) fmName = rawVal
+      else if (key === 'description' && rawVal) fmDesc = rawVal
+    }
+  }
+  let firstLineDesc = ''
+  if (!fmDesc && content) {
+    for (const line of content.slice(bodyStart).split(/\r?\n/)) {
+      const trimmed = line.trim()
+      if (!trimmed || trimmed.startsWith('#')) continue
+      firstLineDesc = trimmed.slice(0, 140)
+      break
+    }
+  }
+  const friendly = FRIENDLY_SKILL_FALLBACKS[fallbackId.toLowerCase()]
+  const resolvedName = metaOverride?.name
+    || (fmName && fmName.toLowerCase() !== fallbackId.toLowerCase() ? fmName : '')
+    || friendly?.name
+    || fmName
+    || fallbackId
+  const resolvedSummary = metaOverride?.summary
+    || fmDesc
+    || firstLineDesc
+    || friendly?.summary
+    || '本地已启用技能'
+  return {
+    name: resolvedName,
+    summary: resolvedSummary,
+    ...(metaOverride?.icon ? { icon: metaOverride.icon } : {}),
+  }
+}
+
 export class ExpertSessionManager {
   private agents: AgentsLookup | undefined
   private readonly attached = new Map<string, AttachedEntry>()
@@ -464,27 +597,37 @@ export class ExpertSessionManager {
   async attachExpert (sessionId: string, expertId: string): Promise<YunworkHubAttachment> {
     const expert = this.readExpert(expertId)
     if (!expert) throw new Error(`专家未安装：${expertId}`)
-    this.detachExpert(sessionId, false)
-    this.writePersistedSession(sessionId, expertId)
-    const agent = this.agents?.get(sessionId)
+    const targetSession = sessionId.trim()
+    if (!targetSession) {
+      this.writePersistedSession(PENDING_NEW_SESSION_KEY, expertId)
+      return { id: expert.id, name: expert.name, kind: expert.kind }
+    }
+    this.detachExpert(targetSession, false)
+    this.writePersistedSession(targetSession, expertId)
+    const agent = this.agents?.get(targetSession)
     if (agent) {
       const entry = this.injectIntoAgent(agent, expert)
-      this.attached.set(sessionId, entry)
+      this.attached.set(targetSession, entry)
     } else {
-      this.pending.set(sessionId, expertId)
+      this.pending.set(targetSession, expertId)
     }
     return { id: expert.id, name: expert.name, kind: expert.kind }
   }
 
   detachExpert (sessionId: string, clearPersisted = true): void {
-    const existing = this.attached.get(sessionId)
+    const targetSession = sessionId.trim()
+    if (!targetSession) {
+      if (clearPersisted) this.writePersistedSession(PENDING_NEW_SESSION_KEY, undefined)
+      return
+    }
+    const existing = this.attached.get(targetSession)
     if (existing) {
       existing.disposeSection?.()
       existing.disposeSkill?.()
-      this.attached.delete(sessionId)
+      this.attached.delete(targetSession)
     }
-    this.pending.delete(sessionId)
-    if (clearPersisted) this.writePersistedSession(sessionId, undefined)
+    this.pending.delete(targetSession)
+    if (clearPersisted) this.writePersistedSession(targetSession, undefined)
   }
 
   detachExpertEverywhere (expertId: string): void {
@@ -501,7 +644,13 @@ export class ExpertSessionManager {
   }
 
   flushPendingAttaches (agent: AgentLike): void {
-    const expertId = this.pending.get(agent.id) ?? this.readPersistedSessions()[agent.id]
+    const persisted = this.readPersistedSessions()
+    let expertId = this.pending.get(agent.id) ?? persisted[agent.id]
+    if (!expertId && persisted[PENDING_NEW_SESSION_KEY]) {
+      expertId = persisted[PENDING_NEW_SESSION_KEY]
+      this.writePersistedSession(PENDING_NEW_SESSION_KEY, undefined)
+      this.writePersistedSession(agent.id, expertId)
+    }
     if (!expertId) return
     this.pending.delete(agent.id)
     const expert = this.readExpert(expertId)
@@ -521,29 +670,88 @@ export class ExpertSessionManager {
   }
 
   getAttachments (sessionId: string): YunworkHubAttachmentsResponse {
-    const live = this.attached.get(sessionId)
-    if (live) {
-      return { sessionId, expert: { id: live.expertId, name: live.name, kind: live.kind } }
+    const targetSession = sessionId.trim()
+    if (!targetSession) {
+      const pendingNewId = this.readPersistedSessions()[PENDING_NEW_SESSION_KEY]
+      if (pendingNewId) {
+        const expert = this.readExpert(pendingNewId)
+        if (expert) return { sessionId: '', expert: { id: expert.id, name: expert.name, kind: expert.kind } }
+      }
+      return { sessionId: '' }
     }
-    const pendingId = this.pending.get(sessionId) ?? this.readPersistedSessions()[sessionId]
+    const live = this.attached.get(targetSession)
+    if (live) {
+      return { sessionId: targetSession, expert: { id: live.expertId, name: live.name, kind: live.kind } }
+    }
+    const pendingId = this.pending.get(targetSession) ?? this.readPersistedSessions()[targetSession]
     if (pendingId) {
       const expert = this.readExpert(pendingId)
-      if (expert) return { sessionId, expert: { id: expert.id, name: expert.name, kind: expert.kind } }
+      if (expert) return { sessionId: targetSession, expert: { id: expert.id, name: expert.name, kind: expert.kind } }
     }
-    return { sessionId }
+    return { sessionId: targetSession }
   }
 }
 
 export class YunworkResourcesService {
   private readonly cache = new Map<string, { expiresAt: number; data: YunworkResourcesResponse }>()
   readonly sessions: ExpertSessionManager
+  private runtimeSkillsProvider: (() => ReadonlyArray<{ readonly name: string; readonly description?: string }>) | undefined
+  private readonly includeGlobalSkillRoots: boolean
 
   constructor (
     private readonly baseUrl: () => string | undefined,
     private readonly settings: SettingsMutator,
     private readonly profileDir: () => string | undefined,
+    options?: { readonly includeGlobalSkillRoots?: boolean },
   ) {
+    this.includeGlobalSkillRoots = options?.includeGlobalSkillRoots ?? true
     this.sessions = new ExpertSessionManager(profileDir, id => this.readExperts().find(e => e.id === id))
+  }
+
+  setRuntimeSkillsProvider (provider: (() => ReadonlyArray<{ readonly name: string; readonly description?: string }>) | undefined): void {
+    this.runtimeSkillsProvider = provider
+  }
+
+  private skillsMetaPath (): string | undefined {
+    const dir = this.profileDir()
+    return dir ? join(dir, '.yunwork-hub-skills-meta.json') : undefined
+  }
+
+  private readSkillsMeta (): Record<string, InstalledSkillMeta> {
+    const p = this.skillsMetaPath()
+    if (!p || !existsSync(p)) return {}
+    try {
+      const parsed = JSON.parse(readFileSync(p, 'utf8')) as unknown
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+      return parsed as Record<string, InstalledSkillMeta>
+    } catch {
+      return {}
+    }
+  }
+
+  private saveSkillMeta (safeId: string, item: Pick<YunworkResourceItem, 'id' | 'name' | 'summary' | 'description' | 'icon'>): void {
+    const p = this.skillsMetaPath()
+    if (!p) return
+    const next = this.readSkillsMeta()
+    const summary = (item.summary || item.description || '').trim()
+    next[safeId] = {
+      id: item.id,
+      name: item.name,
+      ...(summary ? { summary } : {}),
+      ...(item.icon ? { icon: item.icon } : {}),
+    }
+    mkdirSync(dirname(p), { recursive: true })
+    writeFileSync(p, JSON.stringify(next, null, 2), 'utf8')
+  }
+
+  private removeSkillMeta (safeId: string): void {
+    const p = this.skillsMetaPath()
+    if (!p || !existsSync(p)) return
+    const next = this.readSkillsMeta()
+    if (!(safeId in next)) return
+    delete next[safeId]
+    mkdirSync(dirname(p), { recursive: true })
+    writeFileSync(p, JSON.stringify(next, null, 2), 'utf8')
   }
 
   private expertsStorePath (): string | undefined {
@@ -552,14 +760,47 @@ export class YunworkResourcesService {
   }
 
   private readExperts (): InstalledExpertRecord[] {
+    const dir = this.profileDir()
+    if (!dir) return []
+    const byId = new Map<string, InstalledExpertRecord>()
     const p = this.expertsStorePath()
-    if (!p || !existsSync(p)) return []
-    try {
-      const parsed = JSON.parse(readFileSync(p, 'utf8')) as unknown
-      return Array.isArray(parsed) ? parsed as InstalledExpertRecord[] : []
-    } catch {
-      return []
+    if (p && existsSync(p)) {
+      try {
+        const parsed = JSON.parse(readFileSync(p, 'utf8')) as unknown
+        if (Array.isArray(parsed)) {
+          for (const rec of parsed as InstalledExpertRecord[]) {
+            if (rec && typeof rec.id === 'string') byId.set(rec.id, rec)
+          }
+        }
+      } catch {
+        // ignore
+      }
     }
+    const legacyPath = join(dir, '.yunwork-hub-presets.json')
+    if (existsSync(legacyPath)) {
+      try {
+        const legacy = JSON.parse(readFileSync(legacyPath, 'utf8')) as unknown
+        if (Array.isArray(legacy)) {
+          for (const raw of legacy as Array<{ id?: string; name?: string; description?: string; plugins?: Array<{ config?: { prefix?: string } }> }>) {
+            if (!raw || typeof raw.id !== 'string' || !raw.name || byId.has(raw.id)) continue
+            const promptBody = raw.plugins?.[0]?.config?.prefix || raw.description || raw.name
+            const isTeam = /team|专家团/i.test(raw.id) || /专家团/.test(raw.name)
+            byId.set(raw.id, {
+              id: raw.id,
+              safeId: sanitizeResourceId(raw.id),
+              kind: isTeam ? 'team' : 'expert',
+              name: raw.name,
+              ...(raw.description ? { summary: raw.description } : {}),
+              promptBody,
+              installedAt: new Date(0).toISOString(),
+            })
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+    return [...byId.values()]
   }
 
   private saveExpert (record: InstalledExpertRecord): void {
@@ -630,7 +871,94 @@ export class YunworkResourcesService {
     return this.readExperts().some(e => e.id === item.id || e.safeId === safeId)
   }
 
+  private listLocalInstalled (kind?: string): YunworkResourceItem[] {
+    const out: YunworkResourceItem[] = []
+    if (!kind || kind === 'expert' || kind === 'team') {
+      for (const exp of this.readExperts()) {
+        if (kind && exp.kind !== kind) continue
+        out.push({
+          id: exp.id,
+          kind: exp.kind,
+          name: exp.name,
+          ...(exp.summary ? { summary: exp.summary, description: exp.summary } : {}),
+          installed: true,
+        })
+      }
+    }
+    if (!kind || kind === 'skill') {
+      const dir = this.profileDir()
+      const home = homedir()
+      const metaMap = this.readSkillsMeta()
+      const seen = new Set<string>()
+      const candidateRoots = [
+        ...(dir ? [join(dir, 'skills')] : []),
+        ...(this.includeGlobalSkillRoots
+          ? [
+              join(home, '.dsh', 'skills'),
+              join(home, '.agents', 'skills'),
+              join(home, '.yunwork', 'skills'),
+              join(process.cwd(), '.dsh', 'skills'),
+            ]
+          : []),
+      ]
+      for (const skillsRoot of candidateRoots) {
+        if (!existsSync(skillsRoot)) continue
+        try {
+          for (const entry of readdirSync(skillsRoot, { withFileTypes: true })) {
+            if (!entry.isDirectory()) continue
+            const skillMd = join(skillsRoot, entry.name, 'SKILL.md')
+            if (!existsSync(skillMd)) continue
+            const dedupeKey = entry.name.toLowerCase()
+            if (seen.has(dedupeKey)) continue
+            seen.add(dedupeKey)
+            const parsed = parseSkillFrontmatter(skillMd, entry.name, metaMap[entry.name])
+            out.push({
+              id: entry.name,
+              kind: 'skill',
+              name: parsed.name,
+              summary: parsed.summary,
+              description: parsed.summary,
+              ...(parsed.icon ? { icon: parsed.icon } : {}),
+              installed: true,
+            })
+          }
+        } catch {
+          // ignore unreadable skills directory
+        }
+      }
+      if (this.runtimeSkillsProvider) {
+        try {
+          for (const rt of this.runtimeSkillsProvider()) {
+            const name = rt?.name?.trim()
+            if (!name) continue
+            const dedupeKey = name.toLowerCase()
+            if (seen.has(dedupeKey)) continue
+            seen.add(dedupeKey)
+            const meta = metaMap[name]
+            const summary = meta?.summary || rt.description?.trim() || '运行时已启用技能'
+            out.push({
+              id: name,
+              kind: 'skill',
+              name: meta?.name || name,
+              summary,
+              description: summary,
+              ...(meta?.icon ? { icon: meta.icon } : {}),
+              installed: true,
+            })
+          }
+        } catch {
+          // ignore runtime skills lookup failures
+        }
+      }
+    }
+    return out
+  }
+
   async listResources (query: ResourcesQuery, signal?: AbortSignal): Promise<YunworkResourcesResponse> {
+    if (query.installed === true) {
+      const items = this.listLocalInstalled(query.kind)
+      return { items, total: items.length }
+    }
     const base = this.baseUrl()
     if (!base) throw new Error('Resources service URL is not configured')
     const params = new URLSearchParams()
@@ -774,6 +1102,7 @@ export class YunworkResourcesService {
           if (rel === 'SKILL.md') hasSkillMd = true
         }
         if (!hasSkillMd) throw new Error('技能目录中未找到 SKILL.md')
+        this.saveSkillMeta(safeId, item)
         this.recordInstalled(item.id)
         return { ok: true, action: 'installed', targetPath: skillRoot }
       }
@@ -801,6 +1130,7 @@ export class YunworkResourcesService {
           if (rel === 'SKILL.md') hasSkillMd = true
         }
         if (!hasSkillMd) throw new Error('技能压缩包中未找到 SKILL.md')
+        this.saveSkillMeta(safeId, item)
         this.recordInstalled(item.id)
         return { ok: true, action: 'installed', targetPath: skillRoot }
       }
@@ -811,6 +1141,7 @@ export class YunworkResourcesService {
       mkdirSync(skillRoot, { recursive: true })
       const target = join(skillRoot, 'SKILL.md')
       writeFileSync(target, text, 'utf8')
+      this.saveSkillMeta(safeId, item)
       this.recordInstalled(item.id)
       return { ok: true, action: 'installed', targetPath: target }
     }
@@ -842,6 +1173,7 @@ export class YunworkResourcesService {
         const skillRoot = resolve(dir, 'skills', safeId)
         if (existsSync(skillRoot)) rmSync(skillRoot, { recursive: true, force: true })
       }
+      this.removeSkillMeta(safeId)
     } else {
       this.sessions.detachExpertEverywhere(item.id)
       this.removeExpertRecord(item.id)

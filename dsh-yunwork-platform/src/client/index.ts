@@ -12,7 +12,14 @@ import { registerYunworkEntries } from './entries.tsx'
 import { installYunworkStyles } from './styles.ts'
 import { installHubStyles } from './hub/hub-styles.ts'
 import { HubPanel, HubPanelIcon } from './hub/HubPanel.tsx'
-import { ComposerExpertChip, ComposerPickerOverlay } from './hub/ComposerDock.tsx'
+import {
+  ComposerExpertChip,
+  ComposerPickerOverlay,
+  getActiveComposerSessionId,
+  notifyComposerDockChanged,
+  reportComposerSession,
+} from './hub/ComposerDock.tsx'
+import { requestOpenHubTab } from './hub/hub-http.js'
 import { registerSkillInputTrigger } from './hub/skill-trigger.ts'
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
@@ -80,21 +87,19 @@ export function apply (ctx: Context): void {
   }, YunworkAccountSection))
   registerYunworkEntries(ctx, { label: () => t('title') })
   ctx.effect(() => installHubStyles(), 'yunwork: hub styles')
-  let activeSessionId: string | undefined
-  let pickerOpen = false
-  let attachmentRevision = 0
-  const listeners = new Set<() => void>()
-  const notifyDock = () => {
-    attachmentRevision += 1
-    for (const fn of listeners) fn()
-  }
 
   ctx.slots.inject('main', () => ctx.slots.register({
     name: 'main',
     key: 'yunwork-hub',
     inject: () => ({
-      getActiveSessionId: () => activeSessionId,
-      onAttachmentChanged: notifyDock,
+      getActiveSessionId: getActiveComposerSessionId,
+      onAttachmentChanged: notifyComposerDockChanged,
+      onTryConnector: (samplePrompt: string) => {
+        if (samplePrompt && typeof navigator !== 'undefined') {
+          void navigator.clipboard?.writeText(samplePrompt).catch(() => {})
+        }
+        ;(ctx.layout as unknown as { selectPanel?: (id: string | null) => void })?.selectPanel?.(null)
+      },
     }),
   } as never, HubPanel as never))
 
@@ -111,10 +116,8 @@ export function apply (ctx: Context): void {
     order: 20,
     inject: (slotCtx: { sessionId?: string }) => ({
       sessionId: slotCtx?.sessionId,
-      revision: attachmentRevision,
-      onReportSession: (sid: string) => { activeSessionId = sid },
-      onTogglePicker: () => { pickerOpen = !pickerOpen; notifyDock() },
-      onChanged: notifyDock,
+      onReportSession: (sid: string) => { reportComposerSession(sid) },
+      onChanged: notifyComposerDockChanged,
     }),
   } as never, ComposerExpertChip as never))
 
@@ -123,10 +126,12 @@ export function apply (ctx: Context): void {
     id: 'yunwork-hub-picker',
     order: 20,
     inject: (slotCtx: { sessionId?: string }) => ({
-      open: pickerOpen,
-      sessionId: slotCtx?.sessionId ?? activeSessionId,
-      onClose: () => { pickerOpen = false; notifyDock() },
-      onChanged: notifyDock,
+      sessionId: slotCtx?.sessionId,
+      onChanged: notifyComposerDockChanged,
+      onOpenHub: (tab?: 'expert' | 'team' | 'skill' | 'connector') => {
+        if (tab) requestOpenHubTab(tab)
+        ;(ctx.layout as unknown as { selectPanel?: (id: string | null) => void })?.selectPanel?.('yunwork-hub')
+      },
     }),
   } as never, ComposerPickerOverlay as never))
 

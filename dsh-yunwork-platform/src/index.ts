@@ -14,9 +14,10 @@ import { YunworkAccount } from './host/account.ts'
 import { collectDiagnostics } from './host/diagnostics.ts'
 import { YunworkConfigError, loadRuntimeConfig, resolveResourcesBaseUrl, type YunworkConfig } from './host/env-config.ts'
 import { YunworkResourcesService } from './host/resources.ts'
+import { YunworkConnectorManager, type PluginManagerLike, type ThreeChatServiceLike } from './host/connectors/index.ts'
 import { PI_AI_ENTRY, installYunworkModelDiscovery, type LlmDiscoveryService } from './host/models.ts'
 import { YunworkSettings } from './host/settings.ts'
-import { YunworkShell, desktopSignInShell } from './host/shell.ts'
+import { YunworkShell, desktopSignInShell, openWithSystemBrowser } from './host/shell.ts'
 
 export const name = 'yunwork-platform'
 
@@ -124,23 +125,65 @@ function installYunworkAccount (ctx: Context, config: Config, settings: YunworkS
         const result = await run(body)
         return Response.json({ ...(result === undefined ? {} : { result }), state: await current.getState() } satisfies YunworkReply, { headers: NO_STORE })
       } catch (error) {
-        const problem = error instanceof Error && 'problem' in error
+        const detail = error instanceof Error ? error.message : String(error)
+        const problem: YunworkProblem = error instanceof Error && 'problem' in error
           ? (error as { problem: YunworkProblem }).problem
-          : { code: 'failed' as const }
-        if (problem.code === 'failed') console.error('[yunwork-platform] Account request failed', error)
+          : { code: 'failed' as const, ...(detail ? { detail } : {}) }
+        if (problem.code === 'failed') console.error('[yunwork-platform] Request failed:', detail, error)
         return Response.json({ error: problem, state: await current.getState() } satisfies YunworkReply, { status: 409, headers: NO_STORE })
       }
     }
 
     let activeProfileDir: string | undefined = (inner as unknown as { profileContext?: { dir?: string } }).profileContext?.dir
-    ;(inner as unknown as { inject: (deps: string[], fn: (ctx: { profileContext?: { dir?: string } }) => void) => void }).inject(['profileContext'], (pCtx) => {
-      activeProfileDir = pCtx.profileContext?.dir ?? activeProfileDir
-    })
     const resources = new YunworkResourcesService(
       () => resolveResourcesBaseUrl(runtime),
       (inner as unknown as { settings: import('./host/resources.js').SettingsMutator }).settings,
       () => activeProfileDir ?? (inner as unknown as { profileContext?: { dir?: string } }).profileContext?.dir,
     )
+    const connectors = new YunworkConnectorManager(
+      () => activeProfileDir ?? (inner as unknown as { profileContext?: { dir?: string } }).profileContext?.dir,
+      (inner as unknown as { settings: import('./host/resources.js').SettingsMutator }).settings,
+    )
+    connectors.setOpenExternal((url) => { openWithSystemBrowser(url) })
+    inner.effect(() => () => { connectors.dispose() }, 'yunwork connectors runtime')
+    ;(inner as unknown as { inject: (deps: string[], fn: (ctx: { profileContext?: { dir?: string } }) => void) => void }).inject(['profileContext'], (pCtx) => {
+      activeProfileDir = pCtx.profileContext?.dir ?? activeProfileDir
+      void connectors.syncRuntimeCapabilities()
+    })
+    ;(inner as unknown as {
+      inject: (deps: string[], fn: (ctx: { pluginManager?: PluginManagerLike }) => void) => void
+    }).inject(['pluginManager'], (pmCtx) => {
+      if (pmCtx.pluginManager) connectors.setPluginManager(pmCtx.pluginManager)
+    })
+    ;(inner as unknown as {
+      inject: (deps: string[], fn: (ctx: { threeChat?: ThreeChatServiceLike }) => void) => void
+    }).inject(['threeChat'], (tcCtx) => {
+      if (tcCtx.threeChat) connectors.setThreeChat(tcCtx.threeChat)
+    })
+    ;(inner as unknown as {
+      inject: (deps: string[], fn: (ctx: { tools?: import('./host/connectors/index.js').ToolsServiceLike }) => void) => void
+    }).inject(['tools'], (tCtx) => {
+      connectors.setToolsService(tCtx.tools)
+    })
+    ;(inner as unknown as {
+      inject: (deps: string[], fn: (ctx: { skills?: import('./host/connectors/index.js').SkillsServiceLike & { list?: () => ReadonlyArray<{ name: string; description?: string }>; all?: () => ReadonlyArray<{ name: string; description?: string }> } }) => void) => void
+    }).inject(['skills'], (sCtx) => {
+      connectors.setSkillsService(sCtx.skills)
+      if (sCtx.skills) {
+        resources.setRuntimeSkillsProvider(() => {
+          const svc = sCtx.skills
+          if (typeof svc?.list === 'function') return svc.list()
+          if (typeof svc?.all === 'function') return svc.all()
+          return []
+        })
+      }
+    })
+    ;(inner as unknown as {
+      inject: (deps: string[], fn: (ctx: { systemPrompt?: import('./host/connectors/index.js').SystemPromptServiceLike }) => void) => void
+    }).inject(['systemPrompt'], (spCtx) => {
+      connectors.setSystemPromptService(spCtx.systemPrompt)
+    })
+    void connectors.syncRuntimeCapabilities()
     ;(inner as unknown as {
       inject: (deps: string[], fn: (ctx: { agents?: import('./host/resources.js').AgentsLookup }) => void) => void
       on?: (ev: string, cb: (payload: { agent?: import('./host/resources.js').AgentLike }) => void) => void
@@ -201,6 +244,7 @@ function installYunworkAccount (ctx: Context, config: Config, settings: YunworkS
           ...(url.searchParams.get('q') ? { q: url.searchParams.get('q')! } : {}),
           ...(url.searchParams.get('category') ? { category: url.searchParams.get('category')! } : {}),
           ...(url.searchParams.get('recommended') === 'true' ? { recommended: true } : {}),
+          ...(url.searchParams.get('installed') === 'true' ? { installed: true } : {}),
           ...(url.searchParams.get('limit') ? { limit: Number(url.searchParams.get('limit')) } : {}),
           ...(url.searchParams.get('offset') ? { offset: Number(url.searchParams.get('offset')) } : {}),
           ...(url.searchParams.get('refresh') === '1' ? { refresh: true } : {}),
@@ -217,6 +261,15 @@ function installYunworkAccount (ctx: Context, config: Config, settings: YunworkS
         const url = new URL(request.url)
         return resources.sessions.getAttachments(url.searchParams.get('sessionId') ?? '')
       }],
+      [YUNWORK_ROUTES.connectorsStatus, 'GET', () => connectors.getAllStatus()],
+      [YUNWORK_ROUTES.connectorConnect, 'POST', body => connectors.connect(String(body.id ?? ''), body)],
+      [YUNWORK_ROUTES.connectorDisconnect, 'POST', body => connectors.disconnect(String(body.id ?? ''))],
+      [YUNWORK_ROUTES.connectorVerify, 'POST', body => connectors.verify(String(body.id ?? ''))],
+      ...connectors.registeredIds().flatMap((cid): [string, 'GET' | 'POST', (body: Record<string, unknown>, request: Request) => Promise<unknown>][] => [
+        [`/api/yunwork/connectors/${cid}/connect`, 'POST', body => connectors.connect(cid, body)],
+        [`/api/yunwork/connectors/${cid}/disconnect`, 'POST', () => connectors.disconnect(cid)],
+        [`/api/yunwork/connectors/${cid}/verify`, 'POST', () => connectors.verify(cid)],
+      ]),
     ]
     for (const [path, method, run] of routes) {
       inner.connection.fetch.register({ path, methods: [method], requestBody: 'buffered', fetch: (request: Request) => act(request, body => run(body, request)) })

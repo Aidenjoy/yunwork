@@ -2,12 +2,21 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Button, IconAppsAddOutlineRegular, IconCloseOutlineRegular, Pill, Tag } from '@deepseek-ai/dsh-client-ui-primitives'
 import {
   YUNWORK_ROUTES,
+  type YunworkConnectorsStatusResponse,
+  type YunworkConnectorState,
   type YunworkResourceInstallResult,
   type YunworkResourceItem,
   type YunworkResourceKind,
   type YunworkResourcesResponse,
 } from '../../shared.js'
-import { fetchHubJson } from './hub-http.js'
+import {
+  consumeRequestedHubTab,
+  fetchHubJson,
+  getConnectorStatusPresentation,
+  notifyComposerDockChanged,
+  subscribeRequestedHubTab,
+} from './hub-http.js'
+import { ConnectorAuthModal } from './ConnectorAuthModal.tsx'
 
 const TABS: Array<{ key: YunworkResourceKind; label: string }> = [
   { key: 'expert', label: '专家' },
@@ -81,9 +90,10 @@ export function HubPanelIcon () {
 export interface HubPanelProps {
   readonly getActiveSessionId?: () => string | undefined
   readonly onAttachmentChanged?: () => void
+  readonly onTryConnector?: (samplePrompt: string) => void
 }
 
-export function HubPanel ({ getActiveSessionId, onAttachmentChanged }: HubPanelProps) {
+export function HubPanel ({ getActiveSessionId, onAttachmentChanged, onTryConnector }: HubPanelProps) {
   const [kind, setKind] = useState<YunworkResourceKind>('expert')
   const [viewScope, setViewScope] = useState<ViewScope>('all')
   const [searchInput, setSearchInput] = useState('')
@@ -98,11 +108,24 @@ export function HubPanel ({ getActiveSessionId, onAttachmentChanged }: HubPanelP
   const [busyId, setBusyId] = useState<string | undefined>()
   const [notice, setNotice] = useState<string | undefined>()
   const [selected, setSelected] = useState<YunworkResourceItem | undefined>()
+  const [connectors, setConnectors] = useState<readonly YunworkConnectorState[]>([])
+  const [selectedConnector, setSelectedConnector] = useState<YunworkConnectorState | undefined>()
+  const [authModalConnector, setAuthModalConnector] = useState<YunworkConnectorState | undefined>()
   const [copiedKey, setCopiedKey] = useState<string | undefined>()
   const [refreshNonce, setRefreshNonce] = useState(0)
   const pendingRefreshRef = useRef(false)
   const requestSeqRef = useRef(0)
   const abortRef = useRef<AbortController | undefined>(undefined)
+
+  useEffect(() => {
+    const initialTab = consumeRequestedHubTab()
+    if (initialTab) setKind(initialTab)
+    return subscribeRequestedHubTab((tab) => {
+      setKind(tab)
+      setSelected(undefined)
+      setSelectedConnector(undefined)
+    })
+  }, [])
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -128,6 +151,31 @@ export function HubPanel ({ getActiveSessionId, onAttachmentChanged }: HubPanelP
       params.set('limit', '24')
       params.set('offset', String(targetOffset))
       if (forceRefresh) params.set('refresh', '1')
+
+      if (kind === 'connector') {
+        const [resourcesOutcome, statusOutcome] = await Promise.allSettled([
+          fetchHubJson<YunworkResourcesResponse>(`${YUNWORK_ROUTES.resources}?${params.toString()}`, { signal: controller.signal }),
+          fetchHubJson<YunworkConnectorsStatusResponse>(YUNWORK_ROUTES.connectorsStatus, { signal: controller.signal }),
+        ])
+        if (seq !== requestSeqRef.current) return
+        if (statusOutcome.status === 'fulfilled') {
+          const nextConnectors = statusOutcome.value.items
+          setConnectors(nextConnectors)
+          setSelectedConnector(prev => (prev ? nextConnectors.find(c => c.id === prev.id) ?? prev : undefined))
+        }
+        if (resourcesOutcome.status === 'fulfilled') {
+          setTotal(resourcesOutcome.value.total)
+          setItems(prev => (append ? [...prev, ...resourcesOutcome.value.items] : resourcesOutcome.value.items))
+        } else {
+          setTotal(0)
+          if (!append) setItems([])
+          if (statusOutcome.status === 'rejected') {
+            throw resourcesOutcome.reason
+          }
+        }
+        return
+      }
+
       const result = await fetchHubJson<YunworkResourcesResponse>(`${YUNWORK_ROUTES.resources}?${params.toString()}`, { signal: controller.signal })
       if (seq !== requestSeqRef.current) return
       setTotal(result.total)
@@ -172,6 +220,8 @@ export function HubPanel ({ getActiveSessionId, onAttachmentChanged }: HubPanelP
         setNotice(`已安装「${item.name}」`)
         setItems(prev => prev.map(x => (x.id === item.id ? { ...x, installed: true } : x)))
         if (selected?.id === item.id) setSelected({ ...selected, installed: true })
+        onAttachmentChanged?.()
+        notifyComposerDockChanged()
       }
     } catch (err) {
       setNotice(err instanceof Error ? err.message : '接入失败')
@@ -193,6 +243,7 @@ export function HubPanel ({ getActiveSessionId, onAttachmentChanged }: HubPanelP
       setItems(prev => prev.map(x => (x.id === item.id ? { ...x, installed: false } : x)))
       if (selected?.id === item.id) setSelected({ ...selected, installed: false })
       onAttachmentChanged?.()
+      notifyComposerDockChanged()
     } catch (err) {
       setNotice(err instanceof Error ? err.message : '卸载失败')
     } finally {
@@ -201,11 +252,7 @@ export function HubPanel ({ getActiveSessionId, onAttachmentChanged }: HubPanelP
   }
 
   const handleAttachCurrentSession = async (item: YunworkResourceItem) => {
-    const sessionId = getActiveSessionId?.()
-    if (!sessionId) {
-      setNotice('请先打开或新建一个对话，再启用专家')
-      return
-    }
+    const sessionId = getActiveSessionId?.() ?? ''
     setBusyId(item.id)
     setNotice(undefined)
     try {
@@ -217,14 +264,91 @@ export function HubPanel ({ getActiveSessionId, onAttachmentChanged }: HubPanelP
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ sessionId, expertId: item.id }),
       })
-      setNotice(`已在当前对话启用「${item.name}」`)
+      setNotice(sessionId ? `已在当前对话启用「${item.name}」` : `已预选「${item.name}」，新建对话时自动生效`)
       onAttachmentChanged?.()
+      notifyComposerDockChanged()
     } catch (err) {
       setNotice(err instanceof Error ? err.message : '启用失败')
     } finally {
       setBusyId(undefined)
     }
   }
+
+  const updateConnectorItem = useCallback((next: YunworkConnectorState) => {
+    setConnectors(prev => prev.map(x => (x.id === next.id ? next : x)))
+    setSelectedConnector(prev => (prev?.id === next.id ? next : prev))
+    setAuthModalConnector(prev => (prev?.id === next.id ? next : prev))
+  }, [])
+
+  const handleConnectorConnect = async (c: YunworkConnectorState) => {
+    setBusyId(c.id)
+    setNotice(undefined)
+    updateConnectorItem({ ...c, status: 'installing', error: undefined })
+    try {
+      const next = await fetchHubJson<YunworkConnectorState>(YUNWORK_ROUTES.connectorConnect, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ id: c.id, name: c.name, description: c.description }),
+      })
+      updateConnectorItem(next)
+      if ((next.status === 'authorizing' || next.status === 'needs_restart') && next.auth) {
+        setAuthModalConnector(next)
+      } else if (next.status === 'connected') {
+        setNotice(`已连接「${c.name}」`)
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '连接失败'
+      updateConnectorItem({ ...c, status: 'error', error: msg })
+    } finally {
+      setBusyId(undefined)
+    }
+  }
+
+  const handleConnectorVerify = async (c: YunworkConnectorState) => {
+    setBusyId(c.id)
+    setNotice(undefined)
+    try {
+      const next = await fetchHubJson<YunworkConnectorState>(YUNWORK_ROUTES.connectorVerify, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ id: c.id }),
+      })
+      updateConnectorItem(next)
+      setNotice(next.status === 'connected' ? `「${c.name}」连接正常` : (next.error ?? `「${c.name}」尚未连接`))
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : '验证失败')
+    } finally {
+      setBusyId(undefined)
+    }
+  }
+
+  const handleConnectorDisconnect = async (c: YunworkConnectorState) => {
+    setBusyId(c.id)
+    setNotice(undefined)
+    try {
+      const next = await fetchHubJson<YunworkConnectorState>(YUNWORK_ROUTES.connectorDisconnect, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ id: c.id }),
+      })
+      updateConnectorItem(next)
+      setNotice(`已解绑「${c.name}」`)
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : '解绑失败')
+    } finally {
+      setBusyId(undefined)
+    }
+  }
+
+  const visibleConnectors = kind === 'connector'
+    ? connectors.filter((c) => {
+        if (viewScope === 'installed') return c.status === 'connected'
+        if (viewScope === 'cloud') return c.status !== 'connected'
+        if (!q) return true
+        const needle = q.toLowerCase()
+        return c.name.toLowerCase().includes(needle) || c.description.toLowerCase().includes(needle) || c.id.toLowerCase().includes(needle)
+      })
+    : []
 
   const visibleItems = items.filter((item) => {
     if (viewScope === 'installed') return item.installed === true
@@ -308,13 +432,81 @@ export function HubPanel ({ getActiveSessionId, onAttachmentChanged }: HubPanelP
               setRefreshNonce(n => n + 1)
             }}>重试</Button>
           </div>
-        ) : loading && items.length === 0 ? (
+        ) : loading && items.length === 0 && visibleConnectors.length === 0 ? (
           <div className="yunHubEmpty">正在加载…</div>
-        ) : visibleItems.length === 0 ? (
+        ) : visibleItems.length === 0 && visibleConnectors.length === 0 ? (
           <div className="yunHubEmpty">暂无匹配资源</div>
         ) : (
           <>
             <div className="yunHubGrid">
+              {visibleConnectors.map((c) => {
+                const isConnected = c.status === 'connected'
+                const isNeedsRestart = c.status === 'needs_restart'
+                const isInstalling = c.status === 'installing' || busyId === c.id
+                const isAuthorizing = c.status === 'authorizing'
+                const pres = getConnectorStatusPresentation(c.status, isInstalling)
+                return (
+                  <article key={c.id} className="yunHubCard" onClick={() => setSelectedConnector(c)}>
+                    <div>
+                      <div className="yunHubCardHead">
+                        <div className="yunHubIcon">{c.name.slice(0, 1)}</div>
+                        <div style={{ minWidth: 0, flex: 1 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                            <strong style={{ fontSize: 14 }}>{c.name}</strong>
+                            {pres.badgeLabel && pres.badgeVariant === 'connected' && (
+                              <span className="yunConnectorStatusConnected">
+                                <span className="yunConnectorDot" aria-hidden="true" />
+                                {pres.badgeLabel}
+                              </span>
+                            )}
+                            {pres.badgeLabel && pres.badgeVariant === 'expired' && (
+                              <span className="yunConnectorStatusExpired">{pres.badgeLabel}</span>
+                            )}
+                          </div>
+                          <div style={{ display: 'flex', gap: 4, marginTop: 4, flexWrap: 'wrap' }}>
+                            <Tag>连接器</Tag>
+                            {c.accountName && <Tag>{c.accountName}</Tag>}
+                          </div>
+                        </div>
+                      </div>
+                      <p className="yunHubSummary">
+                        {isInstalling
+                          ? '正在准备运行环境…'
+                          : isNeedsRestart
+                            ? (c.auth?.message || '插件已安装完成，重启应用后自动进入授权')
+                            : isAuthorizing
+                              ? '等待授权确认…'
+                              : (c.error || c.description)}
+                      </p>
+                    </div>
+
+                    <div className="yunHubCardFoot" onClick={e => e.stopPropagation()}>
+                      <span />
+                      {isConnected ? (
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          onClick={() => onTryConnector?.(c.samplePrompt || `请使用 ${c.name} 帮我处理任务`)}
+                        >
+                          {pres.actionLabel}
+                        </Button>
+                      ) : isNeedsRestart ? (
+                        <Button variant="primary" size="sm" onClick={() => setAuthModalConnector(c)}>
+                          {pres.actionLabel}
+                        </Button>
+                      ) : isAuthorizing ? (
+                        <Button variant="outline" size="sm" onClick={() => setAuthModalConnector(c)}>
+                          {pres.actionLabel}
+                        </Button>
+                      ) : (
+                        <Button variant="primary" size="sm" disabled={isInstalling} onClick={() => void handleConnectorConnect(c)}>
+                          {pres.actionLabel}
+                        </Button>
+                      )}
+                    </div>
+                  </article>
+                )
+              })}
               {visibleItems.map(item => {
                 const canInstall = hasValidConnectorUrl(item)
                 return (
@@ -488,6 +680,68 @@ export function HubPanel ({ getActiveSessionId, onAttachmentChanged }: HubPanelP
             </footer>
           </aside>
         </div>
+      )}
+
+      {selectedConnector && (
+        <div className="yunHubDrawerMask" onClick={() => setSelectedConnector(undefined)}>
+          <aside className="yunHubDrawer" onClick={e => e.stopPropagation()}>
+            <header className="yunHubDrawerHead">
+              <div>
+                <h2 style={{ margin: 0, fontSize: 18 }}>{selectedConnector.name}</h2>
+                <div style={{ display: 'flex', gap: 6, marginTop: 6, flexWrap: 'wrap' }}>
+                  <Tag>连接器</Tag>
+                  <Tag>{selectedConnector.driver}</Tag>
+                  {selectedConnector.status === 'connected' && <Tag>已连接</Tag>}
+                  {selectedConnector.accountName && <Tag>{selectedConnector.accountName}</Tag>}
+                </div>
+              </div>
+              <Button variant="ghost" size="sm" aria-label="关闭" icon={<IconCloseOutlineRegular />} onClick={() => setSelectedConnector(undefined)} />
+            </header>
+
+            <div className="yunHubDrawerBody">
+              <p style={{ marginTop: 0, whiteSpace: 'pre-wrap', lineHeight: 1.6 }}>{selectedConnector.description}</p>
+              {selectedConnector.error && <div className="yw-updateErrorBox" role="alert">{selectedConnector.error}</div>}
+              {selectedConnector.samplePrompt && (
+                <div className="yunHubDetailCard" style={{ marginTop: 12 }}>
+                  <div className="yunHubDetailCardHead"><strong style={{ fontSize: 13 }}>引导示例词</strong></div>
+                  <p className="yunHubDetailMuted" style={{ margin: '6px 0 0' }}>{selectedConnector.samplePrompt}</p>
+                </div>
+              )}
+            </div>
+
+            <footer className="yunHubDrawerFoot">
+              {selectedConnector.status === 'connected' ? (
+                <>
+                  <Button variant="outline" size="sm" disabled={busyId === selectedConnector.id} onClick={() => void handleConnectorVerify(selectedConnector)}>
+                    重新验证
+                  </Button>
+                  <Button variant="outline" size="sm" disabled={busyId === selectedConnector.id} onClick={() => void handleConnectorDisconnect(selectedConnector)}>
+                    解绑
+                  </Button>
+                  <Button variant="primary" size="sm" onClick={() => onTryConnector?.(selectedConnector.samplePrompt || '')}>
+                    去试试
+                  </Button>
+                </>
+              ) : selectedConnector.status === 'needs_restart' ? (
+                <Button variant="primary" size="sm" onClick={() => setAuthModalConnector(selectedConnector)}>
+                  立即重启
+                </Button>
+              ) : (
+                <Button variant="primary" size="sm" disabled={busyId === selectedConnector.id} onClick={() => void handleConnectorConnect(selectedConnector)}>
+                  {selectedConnector.status === 'expired' ? '重新连接' : selectedConnector.status === 'error' ? '重试连接' : '连接'}
+                </Button>
+              )}
+            </footer>
+          </aside>
+        </div>
+      )}
+
+      {authModalConnector && (
+        <ConnectorAuthModal
+          connector={authModalConnector}
+          onClose={() => setAuthModalConnector(undefined)}
+          onUpdated={updateConnectorItem}
+        />
       )}
     </div>
   )

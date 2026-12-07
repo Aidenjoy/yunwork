@@ -27,6 +27,63 @@ export function notifyYunworkSync (): void {
   for (const listener of syncListeners) listener()
 }
 
+interface SharedBalanceSnapshot {
+  readonly balance?: YunworkBalanceView
+  readonly balanceError?: YunworkProblem
+  readonly refreshing: boolean
+}
+
+let sharedBalanceSnapshot: SharedBalanceSnapshot = { refreshing: false }
+const balanceListeners = new Set<(snap: SharedBalanceSnapshot) => void>()
+const sharedBalanceLoader = sharedOnce<YunworkReply<YunworkBalanceView>>()
+const sharedBalanceOrder = latestOnly()
+
+function publishBalance (next: SharedBalanceSnapshot): void {
+  sharedBalanceSnapshot = next
+  for (const listener of balanceListeners) listener(next)
+}
+
+export function clearSharedBalance (): void {
+  sharedBalanceOrder.begin()
+  publishBalance({ refreshing: false })
+}
+
+export async function refreshSharedBalance (): Promise<void> {
+  const ticket = sharedBalanceOrder.begin()
+  publishBalance({ ...sharedBalanceSnapshot, refreshing: true })
+  try {
+    const reply = await sharedBalanceLoader(() => callHost<YunworkBalanceView>(YUNWORK_ROUTES.balance))
+    if (!sharedBalanceOrder.isLatest(ticket)) return
+    if (reply.result !== undefined) {
+      publishBalance({ balance: reply.result, balanceError: undefined, refreshing: false })
+    } else if (reply.error !== undefined) {
+      publishBalance({ ...sharedBalanceSnapshot, balanceError: reply.error, refreshing: false })
+    } else {
+      publishBalance({ ...sharedBalanceSnapshot, refreshing: false })
+    }
+  } catch {
+    if (!sharedBalanceOrder.isLatest(ticket)) return
+    publishBalance({ ...sharedBalanceSnapshot, balanceError: { code: 'network' }, refreshing: false })
+  }
+}
+
+export function useSharedBalance (): SharedBalanceSnapshot & {
+  readonly refreshBalance: () => Promise<void>
+  readonly clearBalance: () => void
+} {
+  const [snap, setSnap] = useState<SharedBalanceSnapshot>(sharedBalanceSnapshot)
+  useEffect(() => {
+    setSnap(sharedBalanceSnapshot)
+    balanceListeners.add(setSnap)
+    return () => { balanceListeners.delete(setSnap) }
+  }, [])
+  return {
+    ...snap,
+    refreshBalance: refreshSharedBalance,
+    clearBalance: clearSharedBalance,
+  }
+}
+
 export function formatCurrency (raw: string | undefined, symbol = '¥'): string {
   if (raw === undefined) return `${symbol}--`
   const num = Number(raw)
@@ -54,8 +111,8 @@ export async function callHost<T = unknown> (path: string, body?: object): Promi
   let response: Response
   try {
     response = await fetch(path, body === undefined
-      ? { cache: 'no-store' }
-      : { method: 'POST', cache: 'no-store', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+      ? { cache: 'no-store', headers: { 'cache-control': 'no-cache', pragma: 'no-cache' } }
+      : { method: 'POST', cache: 'no-store', headers: { 'content-type': 'application/json', 'cache-control': 'no-cache' }, body: JSON.stringify(body) })
   } catch (error) {
     console.error('[yunwork-platform] callHost transport error:', path, error)
     return { error: { code: 'network', detail: error instanceof Error ? error.message : String(error) } }
@@ -96,15 +153,16 @@ const CARD = {
   gap: '12px',
   padding: '16px',
   borderRadius: 'var(--dsw-radius-lg, 12px)',
-  border: '1px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.08))',
-  background: 'var(--dsw-alias-bg-elevated, var(--dsw-alias-bg-base, #fff))',
+  border: '1px solid var(--dsw-alias-border-l2)',
+  background: 'var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-base))',
+  color: 'var(--dsw-alias-label-primary)',
   fontSize: '14px',
   lineHeight: 1.5,
 }
-const DIVIDER = { height: '1px', background: 'var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.08))' }
+const DIVIDER = { height: '1px', background: 'var(--dsw-alias-border-l2)' }
 const ROW_BETWEEN = { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' as const }
-const MUTED = { color: 'var(--dsw-alias-label-secondary, #666)', fontSize: '13px' }
-const ERROR_TEXT = { color: 'var(--dsw-alias-state-danger-primary, #c0392b)', fontSize: '13px' }
+const MUTED = { color: 'var(--dsw-alias-label-secondary)', fontSize: '13px' }
+const ERROR_TEXT = { color: 'var(--dsw-alias-state-error-primary)', fontSize: '13px' }
 
 function formatInt (value: number): string {
   return new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 }).format(value)
@@ -169,12 +227,7 @@ function extractMessageText (payload: Record<string, unknown>): string {
 
 export function YunworkAccountSection ({ t }: PropsLocale<'yunwork'>) {
   const [state, setState] = useState<YunworkState | undefined>(undefined)
-  const [balance, setBalance] = useState<YunworkBalanceView | undefined>(undefined)
-  const [balanceError, setBalanceError] = useState<YunworkProblem | undefined>(undefined)
-  // The sidebar menu and this page read the same figure; one shared request keeps them from reading the account twice,
-  // and the ticket keeps a late answer from replacing a newer one.
-  const balanceLoader = useRef(sharedOnce<YunworkReply<YunworkBalanceView>>())
-  const balanceOrder = useRef(latestOnly())
+  const { balance, balanceError, refreshing: balanceRefreshing, refreshBalance, clearBalance } = useSharedBalance()
   const [logsPage, setLogsPage] = useState(1)
   const [logsNonce, setLogsNonce] = useState(0)
   const [logs, setLogs] = useState<YunworkUsageLogsPage | undefined>(undefined)
@@ -204,17 +257,8 @@ export function YunworkAccountSection ({ t }: PropsLocale<'yunwork'>) {
   }, [apply])
 
   const loadBalance = useCallback(async () => {
-    const ticket = balanceOrder.current.begin()
-    const reply = await balanceLoader.current(() => callHost<YunworkBalanceView>(YUNWORK_ROUTES.balance))
-    // Replaced, never added to: the figure is whatever the account says now. Only the newest answer is shown.
-    if (!balanceOrder.current.isLatest(ticket)) return
-    if (reply.result !== undefined) {
-      setBalance(reply.result)
-      setBalanceError(undefined)
-    } else if (reply.error !== undefined) {
-      setBalanceError(reply.error)
-    }
-  }, [])
+    await refreshBalance()
+  }, [refreshBalance])
 
   useEffect(() => { void load() }, [load])
   useEffect(() => subscribeYunworkSync(() => { void load() }), [load])
@@ -222,12 +266,12 @@ export function YunworkAccountSection ({ t }: PropsLocale<'yunwork'>) {
   const signedIn = state?.account !== undefined
   useEffect(() => {
     if (!signedIn) {
-      setBalance(undefined)
+      clearBalance()
       setLogs(undefined)
       return
     }
     void loadBalance()
-  }, [signedIn, loadBalance])
+  }, [signedIn, loadBalance, clearBalance])
 
   useEffect(() => {
     if (!signedIn) return
@@ -394,7 +438,14 @@ export function YunworkAccountSection ({ t }: PropsLocale<'yunwork'>) {
             {state?.models.custom ? ` ${t('modelsCustom')}` : ''}
           </span>
           <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-            <Button size="sm" disabled={busy} onClick={() => { void act(YUNWORK_ROUTES.refresh) }}>
+            <Button
+              size="sm"
+              disabled={busy || balanceRefreshing}
+              onClick={() => {
+                void act(YUNWORK_ROUTES.refresh)
+                void loadBalance()
+              }}
+            >
               {t('refresh')}
             </Button>
             <Button size="sm" disabled={busy} onClick={() => { setConfirmSignOut(true) }}>
@@ -576,7 +627,7 @@ export function YunworkAccountSection ({ t }: PropsLocale<'yunwork'>) {
       </div>
 
       {confirmSignOut ? (
-        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.4)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 2000 }}>
+        <div style={{ position: 'fixed', inset: 0, background: 'var(--dsw-alias-bg-mask-3)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 2000 }}>
           <div style={{ ...CARD, width: '320px', maxWidth: '90vw' }}>
             <strong style={{ fontSize: '15px' }}>确认退出登录？</strong>
             <span style={MUTED}>退出后将清除本地登录凭证，需要重新登录才能使用云大师模型。</span>

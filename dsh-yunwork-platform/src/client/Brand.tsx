@@ -2,7 +2,9 @@
  * 云大师 Agent brand components occupying the sidebar and blank-home identity slots,
  * 1:1 aligned with `uwork/packages/client/ui-brand-yundashi`.
  */
-import { useEffect, useId, useRef, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { YUNWORK_ROUTES, type YunworkState } from '../shared.js'
+import { getDesktopUpdateBridge } from './update-notice.tsx'
 
 export const BRAND_NAME = '云大师 Agent'
 export const BRAND_COLOR = '#2D97D3'
@@ -48,12 +50,55 @@ export function BrandMark ({ size = 24 }: { readonly size?: number }) {
 }
 
 export function BrandName () {
+  const [version, setVersion] = useState<string | undefined>()
+
+  useEffect(() => {
+    let active = true
+    void fetch(YUNWORK_ROUTES.state, { cache: 'no-store' })
+      .then(async (res) => {
+        if (!res.ok) return undefined
+        const data = await res.json() as { state?: YunworkState; result?: YunworkState } & Partial<YunworkState>
+        const st = data.state ?? data.result ?? data
+        return st?.productVersion
+      })
+      .then(async (pv) => {
+        if (pv) return pv
+        const snap = await getDesktopUpdateBridge()?.state?.()
+        return snap?.version
+      })
+      .then((v) => {
+        if (active && v) setVersion(v)
+      })
+      .catch(() => {})
+    return () => { active = false }
+  }, [])
+
   return (
     <span
       data-brand-name=""
-      style={{ color: BRAND_COLOR, fontWeight: 600, letterSpacing: '0.01em', whiteSpace: 'nowrap' }}
+      style={{
+        display: 'inline-flex',
+        alignItems: 'baseline',
+        gap: 6,
+        color: BRAND_COLOR,
+        fontWeight: 600,
+        letterSpacing: '0.01em',
+        whiteSpace: 'nowrap',
+      }}
     >
-      {BRAND_NAME}
+      <span>{BRAND_NAME}</span>
+      {version ? (
+        <span
+          style={{
+            fontSize: 11,
+            fontWeight: 400,
+            color: 'var(--dsw-alias-label-secondary)',
+            fontVariantNumeric: 'tabular-nums',
+          }}
+        >
+          v{version}
+        </span>
+      ) : null}
     </span>
   )
 }
