@@ -92,7 +92,12 @@ export function registerInstallationRoutes(context: MarketRouteContext, installP
         }
         const result = results.find(value => value.source.sourceRecordId === activeSource.sourceRecordId)
         if (result?.snapshot === undefined || result.error !== undefined) {
-          throw new MarketInstallError('not-available', 'The installable catalog page is unavailable.')
+          throw new MarketInstallError(
+            'not-available',
+            result?.error
+              ? `The installable catalog page is unavailable: ${result.error}`
+              : 'The installable catalog page is unavailable.',
+          )
         }
         const response = install.listInstallablePage(
           result.source,

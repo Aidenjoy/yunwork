@@ -1,4 +1,5 @@
 import dns from 'node:dns'
+import { execFileSync } from 'node:child_process'
 import { isIP } from 'node:net'
 import http from 'node:http'
 import https from 'node:https'
@@ -11,7 +12,20 @@ import {
   createSyntheticProxyAddresses,
 } from './blocked-subnets.js'
 
-const MAX_REDIRECTS = 3
+const MAX_REDIRECTS = 5
+const DEFAULT_SYNTHETIC_PROXY_HOSTNAMES = [
+  'agent.yundashi.com',
+  'api.dshfind.com',
+  'dshfind.com',
+  'deepseek1024.com',
+  'registry.npmjs.org',
+  'github.com',
+  'api.github.com',
+  'raw.githubusercontent.com',
+  'codeload.github.com',
+  'objects.githubusercontent.com',
+  'avatars.githubusercontent.com',
+] as const
 const MAX_BODY_BYTES = 2 * 1024 * 1024
 const CONNECT_TIMEOUT_MS = 8_000
 const FIRST_BYTE_TIMEOUT_MS = 12_000
@@ -220,15 +234,59 @@ function matchesNoProxy(hostname: string, noProxyRaw: string | undefined): boole
   return false
 }
 
+let winProxyCache: { expiresAt: number; server: string | undefined } | undefined
+
+function readWindowsSystemProxy(protocol: string): string | undefined {
+  if (process.platform !== 'win32') return undefined
+  const now = Date.now()
+  let raw: string | undefined
+  if (winProxyCache === undefined || now >= winProxyCache.expiresAt) {
+    try {
+      const out = execFileSync(
+        'reg',
+        ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings'],
+        { encoding: 'utf8', windowsHide: true, timeout: 1500 },
+      )
+      const enabledMatch = /ProxyEnable\s+REG_DWORD\s+0x([0-9a-fA-F]+)/i.exec(out)
+      const enabled = enabledMatch !== null && Number.parseInt(enabledMatch[1] ?? '0', 16) !== 0
+      if (enabled) {
+        const serverMatch = /ProxyServer\s+REG_SZ\s+([^\r\n]+)/i.exec(out)
+        raw = serverMatch?.[1]?.trim() || undefined
+      }
+    } catch {
+      raw = undefined
+    }
+    winProxyCache = { expiresAt: now + 5_000, server: raw }
+  } else {
+    raw = winProxyCache.server
+  }
+  if (!raw) return undefined
+  let candidate = raw
+  if (raw.includes('=')) {
+    const scheme = protocol === 'https:' ? 'https' : 'http'
+    const entries = raw.split(';').map(part => part.trim()).filter(Boolean)
+    const matched = entries.find(part => part.toLowerCase().startsWith(`${scheme}=`))
+      ?? entries.find(part => part.toLowerCase().startsWith('http='))
+    if (!matched) return undefined
+    candidate = matched.slice(matched.indexOf('=') + 1).trim()
+  }
+  if (!candidate) return undefined
+  return /^[a-z]+:\/\//i.test(candidate) ? candidate : `http://${candidate}`
+}
+
 export function resolveProxyForUrl(
   target: URL,
   env: NodeJS.ProcessEnv = process.env,
+  allowSystemProxy = true,
 ): URL | undefined {
   if (isLoopbackHost(target.hostname)) return undefined
   if (matchesNoProxy(target.hostname, env.NO_PROXY ?? env.no_proxy)) return undefined
-  const raw = target.protocol === 'https:'
+  let raw = target.protocol === 'https:'
     ? (env.HTTPS_PROXY ?? env.https_proxy ?? env.ALL_PROXY ?? env.all_proxy)
     : (env.HTTP_PROXY ?? env.http_proxy ?? env.ALL_PROXY ?? env.all_proxy)
+  if (!raw?.trim() && allowSystemProxy && env === process.env) {
+    raw = readWindowsSystemProxy(target.protocol)
+  }
   if (!raw?.trim()) return undefined
   try {
     const parsed = new URL(raw.trim())
@@ -371,15 +429,22 @@ async function fetchJson(
   request: (url: URL, signal: AbortSignal, pinned: PinnedAddress) => Promise<RestrictedHttpResponse>,
   allowedOrigin: string | undefined,
   insecureOrigin: string | undefined,
+  useSystemProxy: boolean,
   redirectCount = 0,
 ): Promise<CatalogHttpResponse> {
   if (signal.aborted) throw new CatalogNetworkError('timeout')
   const url = validateUrl(start, insecureOrigin)
   if (allowedOrigin !== undefined && url.origin !== allowedOrigin) throw new CatalogNetworkError('redirect')
   if (redirectCount > MAX_REDIRECTS) throw new CatalogNetworkError('redirect')
-  const proxyUrl = resolveProxyForUrl(url)
+  const proxyUrl = resolveProxyForUrl(url, process.env, useSystemProxy)
   let response: RestrictedHttpResponse
   if (proxyUrl !== undefined) {
+    const bareHost = url.hostname.startsWith('[') && url.hostname.endsWith(']')
+      ? url.hostname.slice(1, -1)
+      : url.hostname
+    if (isIP(bareHost) !== 0) {
+      await resolveAddress(url.hostname, url.origin)
+    }
     response = await requestViaHttpProxy(proxyUrl, url, signal, MAX_BODY_BYTES)
   } else {
     const pinned = await resolveAddress(url.hostname, url.origin)
@@ -397,6 +462,7 @@ async function fetchJson(
       request,
       allowedOrigin,
       insecureOrigin,
+      useSystemProxy,
       redirectCount + 1,
     )
   }
@@ -419,17 +485,32 @@ async function fetchJson(
 export function createRestrictedHttpClient(
   options: RestrictedHttpClientOptions = {},
 ): CatalogHttpClient {
-  const syntheticProxyHostnames = new Set(
+  const hasExplicitSynthetic = options.syntheticProxyHostnames !== undefined
+  const baseSyntheticProxyHostnames = new Set(
     (options.syntheticProxyHostnames ?? []).map(hostname => hostname.toLowerCase()),
   )
   const lookupAddresses = options.lookupAddresses ?? defaultLookupAddresses
-  const insecureOrigin = 'allowedInsecureOrigin' in options
-    ? options.allowedInsecureOrigin
-    : probeYunworkMarketContract().insecureOrigin
   const resolveAddress = options.resolveAddress
     ?? (async (hostname: string, urlOrigin?: string) => {
-      const allowPrivate = insecureOrigin !== undefined && urlOrigin === insecureOrigin
-      return await resolvePinnedAddress(hostname, lookupAddresses, syntheticProxyHostnames, allowPrivate)
+      const currentContract = probeYunworkMarketContract()
+      const currentInsecure = 'allowedInsecureOrigin' in options
+        ? options.allowedInsecureOrigin
+        : currentContract.insecureOrigin
+      const allowPrivate = currentInsecure !== undefined && urlOrigin === currentInsecure
+      const hostSet = new Set(baseSyntheticProxyHostnames)
+      if (!hasExplicitSynthetic && options.lookupAddresses === undefined && options.resolveAddress === undefined) {
+        for (const host of DEFAULT_SYNTHETIC_PROXY_HOSTNAMES) {
+          hostSet.add(host)
+        }
+        if (currentContract.manifestUrl !== undefined) {
+          try {
+            hostSet.add(new URL(currentContract.manifestUrl).hostname.toLowerCase())
+          } catch {
+            // ignore
+          }
+        }
+      }
+      return await resolvePinnedAddress(hostname, lookupAddresses, hostSet, allowPrivate)
     })
   const maxBodyBytes = options.maxBodyBytes ?? MAX_BODY_BYTES
   const request = options.request
@@ -456,7 +537,21 @@ export function createRestrictedHttpClient(
           reject(cause)
         }, totalTimeoutMs)
       })
-      const operation = fetchJson(start, totalController.signal, resolveAddress, request, policy.allowedOrigin, insecureOrigin)
+      const effectiveInsecureOrigin = 'allowedInsecureOrigin' in options
+        ? options.allowedInsecureOrigin
+        : probeYunworkMarketContract().insecureOrigin
+      const useSystemProxy = options.request === undefined
+        && options.resolveAddress === undefined
+        && options.lookupAddresses === undefined
+      const operation = fetchJson(
+        start,
+        totalController.signal,
+        resolveAddress,
+        request,
+        policy.allowedOrigin,
+        effectiveInsecureOrigin,
+        useSystemProxy,
+      )
       try {
         return await Promise.race([operation, aborted, timedOut])
       } finally {

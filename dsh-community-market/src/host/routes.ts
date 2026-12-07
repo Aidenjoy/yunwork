@@ -56,6 +56,8 @@ export function registerMarketRoutes(
       // These are compiled-in adapter hosts, not names supplied by a remote source.
       syntheticProxyHostnames: [
         DSH_1024STORE_HOSTNAME,
+        'agent.yundashi.com',
+        'dshfind.com',
         'github.com',
         'avatars.githubusercontent.com',
       ],

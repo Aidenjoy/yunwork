@@ -205,6 +205,7 @@ export function MarketSurface({ initialView = 'installable', readLocale, t, show
       }
     } catch (cause) {
       if (!request.signal.aborted && readRequest.current === request && !catalogApplied) {
+        console.warn('[dsh-community-market] catalog load failed:', cause)
         setError(catalogFailureMessage(cause, selected, t))
       }
     } finally {
@@ -331,12 +332,21 @@ export function MarketSurface({ initialView = 'installable', readLocale, t, show
       setInstallableCategories([...categories])
     } catch (cause) {
       if (request.signal.aborted || installableRequest.current !== request) return
+      console.warn('[dsh-community-market] installable load failed:', cause)
       if (!append) {
         setInstallableIndex(undefined)
         setInstallableLoaded(false)
       }
-      setInstallableUnavailable(isDesktopUnavailable(cause))
-      setInstallableError(isDesktopUnavailable(cause) ? t('desktopUnavailable') : t('installableError'))
+      const unavailable = isDesktopUnavailable(cause)
+      setInstallableUnavailable(unavailable)
+      const detail = cause instanceof Error && cause.message.trim() ? cause.message.trim() : ''
+      setInstallableError(
+        unavailable
+          ? t('desktopUnavailable')
+          : detail
+            ? `${t('installableError')}（${detail}）`
+            : t('installableError'),
+      )
     } finally {
       if (installableRequest.current === request) {
         installableRequest.current = undefined
