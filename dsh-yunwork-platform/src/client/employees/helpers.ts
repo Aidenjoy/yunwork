@@ -1,0 +1,360 @@
+import {
+  YUNWORK_IM_BRIDGE_PREFIX,
+  YUNWORK_WEBHOOK_PREFIX,
+  type DigitalEmployeeApprovalPolicy,
+  type DigitalEmployeeTaskRun,
+  type DigitalEmployeeTaskStatus,
+  type DigitalEmployeeTeamMode,
+  type DigitalEmployeeTriggerType,
+  type EmployeeMemoryCategory,
+  type EmployeeMemoryProposal,
+  type ImChannelPlatform,
+  type MemoryProposalAction,
+  type TeamRunStatus,
+} from '../../shared.js'
+
+export type TaskStatusTone = 'neutral' | 'info' | 'warning' | 'success' | 'danger'
+
+export const TASK_STATUS_META: Record<
+  DigitalEmployeeTaskStatus,
+  { readonly label: string; readonly tone: TaskStatusTone }
+> = {
+  queued: { label: '排队中', tone: 'neutral' },
+  running: { label: '执行中', tone: 'info' },
+  waiting_approval: { label: '待审批', tone: 'warning' },
+  succeeded: { label: '已完成', tone: 'success' },
+  failed: { label: '失败', tone: 'danger' },
+  cancelled: { label: '已取消', tone: 'neutral' },
+}
+
+export const TRIGGER_TYPE_LABELS: Record<DigitalEmployeeTriggerType, string> = {
+  manual: '手动派单',
+  interval: '固定间隔',
+  cron: 'Cron 定时',
+  webhook: 'Webhook',
+  im: 'IM 消息',
+}
+
+export const APPROVAL_POLICY_LABELS: Record<DigitalEmployeeApprovalPolicy, string> = {
+  auto_approve: '自动放行',
+  ask_high_risk: '高危人工审批',
+  ask_all: '全量审批',
+}
+
+export const MEMORY_CATEGORY_LABELS: Record<EmployeeMemoryCategory, string> = {
+  guideline: '岗位口径',
+  preference: '偏好',
+  fact: '事实',
+  lesson: '经验',
+}
+
+export const TEAM_MODE_LABELS: Record<DigitalEmployeeTeamMode, string> = {
+  sequential: '顺序流水线',
+  parallel: '并行汇总',
+}
+
+export const TEAM_RUN_STATUS_LABELS: Record<TeamRunStatus, string> = {
+  queued: '排队中',
+  running: '协作中',
+  waiting_confirm: '待人工确认',
+  succeeded: '已完成',
+  failed: '失败',
+  cancelled: '已取消',
+}
+
+export const MEMORY_PROPOSAL_ACTION_LABELS: Record<MemoryProposalAction, string> = {
+  add: '新增',
+  update: '更新冲突',
+  deprecate: '建议淘汰',
+}
+
+export const IM_PLATFORM_LABELS: Record<ImChannelPlatform, string> = {
+  wecom: '企业微信',
+  feishu: '飞书',
+  dingtalk: '钉钉',
+  threechat: '3Chat',
+  generic: '通用',
+}
+
+export function countPendingProposals(proposals: readonly EmployeeMemoryProposal[]): number {
+  return proposals.filter((p) => p.status === 'pending').length
+}
+
+export function buildImInboundUrl(origin: string, channelId: string): string {
+  const cleanOrigin = origin.trim().replace(/\/+$/, '')
+  const cleanChannelId = encodeURIComponent(channelId.trim())
+  return `${cleanOrigin}${YUNWORK_IM_BRIDGE_PREFIX}/${cleanChannelId}`
+}
+
+export function formatDraftSourceLabel(source: 'llm' | 'heuristic'): string {
+  return source === 'llm' ? '模型生成' : '智能模板草案'
+}
+
+export type ShareBundleKind = 'yunwork-employee-bundle' | 'yunwork-team-bundle'
+
+export function parseShareBundleJson(
+  rawText: string,
+  expectedKind: ShareBundleKind,
+): { readonly ok: true; readonly data: unknown } | { readonly ok: false; readonly error: string } {
+  const trimmed = rawText.trim()
+  if (!trimmed) {
+    return { ok: false, error: '请先粘贴或选择分享包 JSON 内容' }
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(trimmed)
+  } catch {
+    return { ok: false, error: 'JSON 格式无效，请检查语法' }
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ok: false, error: '分享包必须是 JSON 对象' }
+  }
+  const rec = parsed as Record<string, unknown>
+  if (rec.schemaVersion !== 1) {
+    return { ok: false, error: `不支持的分享包版本：${String(rec.schemaVersion ?? '未知')}` }
+  }
+  if (rec.kind !== expectedKind) {
+    return {
+      ok: false,
+      error: `分享包类型不匹配：期望 ${expectedKind}，实际为 ${String(rec.kind ?? '未知')}`,
+    }
+  }
+  return { ok: true, data: parsed }
+}
+
+export function buildShareBundleFilename(kind: ShareBundleKind, name: string): string {
+  const prefix = kind === 'yunwork-employee-bundle' ? 'employee' : 'team'
+  const safeName =
+    name
+      .trim()
+      .replace(/[\\/:*?"<>|\s]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'bundle'
+  return `yunwork-${prefix}-${safeName}.json`
+}
+
+export interface TaskBoardSummary {
+  readonly total: number
+  readonly running: number
+  readonly waitingApproval: number
+  readonly succeeded: number
+  readonly failed: number
+  readonly hasActive: boolean
+}
+
+export function summarizeTasks(tasks: readonly DigitalEmployeeTaskRun[]): TaskBoardSummary {
+  let running = 0
+  let waitingApproval = 0
+  let succeeded = 0
+  let failed = 0
+
+  for (const task of tasks) {
+    if (task.status === 'queued' || task.status === 'running') {
+      running += 1
+    } else if (task.status === 'waiting_approval') {
+      waitingApproval += 1
+    } else if (task.status === 'succeeded') {
+      succeeded += 1
+    } else if (task.status === 'failed' || task.status === 'cancelled') {
+      failed += 1
+    }
+  }
+
+  return {
+    total: tasks.length,
+    running,
+    waitingApproval,
+    succeeded,
+    failed,
+    hasActive: running > 0 || waitingApproval > 0,
+  }
+}
+
+export interface TaskBoardFilter {
+  readonly employeeId?: string
+  readonly status?: DigitalEmployeeTaskStatus | 'all'
+  readonly triggerType?: DigitalEmployeeTriggerType | 'all'
+  readonly query?: string
+}
+
+export function filterTasks(
+  tasks: readonly DigitalEmployeeTaskRun[],
+  filter: TaskBoardFilter,
+): readonly DigitalEmployeeTaskRun[] {
+  const query = filter.query?.trim().toLowerCase() ?? ''
+  return tasks.filter((task) => {
+    if (filter.employeeId && filter.employeeId !== 'all' && task.employeeId !== filter.employeeId) {
+      return false
+    }
+    if (filter.status && filter.status !== 'all' && task.status !== filter.status) {
+      return false
+    }
+    if (filter.triggerType && filter.triggerType !== 'all' && task.triggerType !== filter.triggerType) {
+      return false
+    }
+    if (query) {
+      const hay = `${task.employeeName} ${task.prompt} ${task.summary ?? ''} ${task.error ?? ''}`.toLowerCase()
+      if (!hay.includes(query)) return false
+    }
+    return true
+  })
+}
+
+export function buildWebhookUrl(origin: string, triggerId: string): string {
+  const cleanOrigin = origin.trim().replace(/\/+$/, '')
+  const cleanTriggerId = encodeURIComponent(triggerId.trim())
+  return `${cleanOrigin}${YUNWORK_WEBHOOK_PREFIX}/${cleanTriggerId}`
+}
+
+const CLIENT_CRON_BOUNDS: readonly { readonly min: number; readonly max: number }[] = [
+  { min: 0, max: 59 },
+  { min: 0, max: 23 },
+  { min: 1, max: 31 },
+  { min: 1, max: 12 },
+  { min: 0, max: 7 },
+]
+
+export function validateClientCronExpr(expr: string): boolean {
+  const fields = expr.trim().split(/\s+/)
+  if (fields.length !== 5) return false
+
+  for (let i = 0; i < 5; i += 1) {
+    const field = fields[i]
+    const bounds = CLIENT_CRON_BOUNDS[i]
+    if (!field || !bounds) return false
+
+    const parts = field.split(',')
+    for (const part of parts) {
+      const trimmed = part.trim()
+      if (!trimmed) return false
+      const slashIdx = trimmed.indexOf('/')
+      const rangePart = slashIdx === -1 ? trimmed : trimmed.slice(0, slashIdx)
+      if (slashIdx !== -1) {
+        if (trimmed.indexOf('/', slashIdx + 1) !== -1) return false
+        const stepStr = trimmed.slice(slashIdx + 1)
+        if (!/^\d+$/.test(stepStr)) return false
+        const step = Number(stepStr)
+        if (!Number.isInteger(step) || step <= 0) return false
+      }
+
+      if (rangePart === '*') continue
+      if (rangePart.includes('-')) {
+        const pair = rangePart.split('-')
+        if (pair.length !== 2) return false
+        const [sStr = '', eStr = ''] = pair
+        if (!/^\d+$/.test(sStr) || !/^\d+$/.test(eStr)) return false
+        const start = Number(sStr)
+        const end = Number(eStr)
+        if (start > end || start < bounds.min || end > bounds.max) return false
+      } else {
+        if (!/^\d+$/.test(rangePart)) return false
+        const val = Number(rangePart)
+        if (val < bounds.min || val > bounds.max) return false
+      }
+    }
+  }
+  return true
+}
+
+function pad2(n: number): string {
+  return n < 10 ? `0${n}` : String(n)
+}
+
+export function formatDisplayTime(iso?: string, now: Date = new Date()): string {
+  if (!iso) return '—'
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return iso
+
+  const diffMs = now.getTime() - date.getTime()
+  const hhmm = `${pad2(date.getHours())}:${pad2(date.getMinutes())}`
+  const mmdd = `${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`
+  const sameYear = date.getFullYear() === now.getFullYear()
+  const sameDay =
+    sameYear &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate()
+
+  if (diffMs < 0) {
+    const absMs = -diffMs
+    if (absMs < 60_000) return '即将'
+    if (absMs < 3_600_000) return `${Math.ceil(absMs / 60_000)} 分钟后`
+    if (sameDay) return `今天 ${hhmm}`
+    return sameYear ? `${mmdd} ${hhmm}` : `${date.getFullYear()}-${mmdd} ${hhmm}`
+  }
+
+  if (diffMs < 60_000) return '刚刚'
+  if (diffMs < 3_600_000) return `${Math.floor(diffMs / 60_000)} 分钟前`
+  if (sameDay) return `今天 ${hhmm}`
+
+  const yesterday = new Date(now)
+  yesterday.setDate(now.getDate() - 1)
+  if (
+    date.getFullYear() === yesterday.getFullYear() &&
+    date.getMonth() === yesterday.getMonth() &&
+    date.getDate() === yesterday.getDate()
+  ) {
+    return `昨天 ${hhmm}`
+  }
+
+  return sameYear ? `${mmdd} ${hhmm}` : `${date.getFullYear()}-${mmdd} ${hhmm}`
+}
+
+export type AutoTaskFrequency = 'daily' | 'weekdays' | 'monday' | 'hourly' | 'interval' | 'cron'
+
+export function buildScheduleToTrigger(input: {
+  readonly frequency: AutoTaskFrequency
+  readonly timeHHmm?: string
+  readonly intervalMinutes?: number
+  readonly cronExpr?: string
+}):
+  | { readonly type: 'cron'; readonly cronExpr: string }
+  | { readonly type: 'interval'; readonly intervalMinutes: number } {
+  if (input.frequency === 'interval') {
+    const mins = Math.max(1, Math.min(1440, Math.round(input.intervalMinutes ?? 30)))
+    return { type: 'interval', intervalMinutes: mins }
+  }
+  if (input.frequency === 'cron') {
+    return { type: 'cron', cronExpr: (input.cronExpr ?? '0 9 * * *').trim() }
+  }
+  if (input.frequency === 'hourly') {
+    return { type: 'cron', cronExpr: '0 * * * *' }
+  }
+
+  const [hhStr = '09', mmStr = '00'] = (input.timeHHmm ?? '09:00').split(':')
+  const hh = Math.max(0, Math.min(23, Number.parseInt(hhStr, 10) || 0))
+  const mm = Math.max(0, Math.min(59, Number.parseInt(mmStr, 10) || 0))
+
+  if (input.frequency === 'weekdays') {
+    return { type: 'cron', cronExpr: `${mm} ${hh} * * 1-5` }
+  }
+  if (input.frequency === 'monday') {
+    return { type: 'cron', cronExpr: `${mm} ${hh} * * 1` }
+  }
+  return { type: 'cron', cronExpr: `${mm} ${hh} * * *` }
+}
+
+export function formatTriggerHumanSummary(trigger: {
+  readonly type: DigitalEmployeeTriggerType
+  readonly cronExpr?: string
+  readonly intervalMinutes?: number
+}): string {
+  if (trigger.type === 'webhook') return 'Webhook 触发'
+  if (trigger.type === 'im') return 'IM 消息触发'
+  if (trigger.type === 'manual') return '手动触发'
+  if (trigger.type === 'interval') {
+    return `每 ${trigger.intervalMinutes ?? 30} 分钟`
+  }
+  const expr = (trigger.cronExpr ?? '').trim()
+  if (!expr) return '定时触发'
+  if (expr === '0 * * * *') return '每小时'
+  const parts = expr.split(/\s+/)
+  if (parts.length === 5) {
+    const [mmRaw, hhRaw, dom, mon, dow] = parts
+    if (/^\d+$/.test(mmRaw ?? '') && /^\d+$/.test(hhRaw ?? '') && dom === '*' && mon === '*') {
+      const hhmm = `${pad2(Number(hhRaw))}:${pad2(Number(mmRaw))}`
+      if (dow === '*') return `每天 ${hhmm}`
+      if (dow === '1-5') return `工作日 ${hhmm}`
+      if (dow === '1') return `每周一 ${hhmm}`
+    }
+  }
+  return expr
+}

@@ -37,7 +37,80 @@ export interface InstalledExpertRecord {
   readonly name: string
   readonly summary?: string
   readonly promptBody: string
+  readonly teamInfo?: unknown
   readonly installedAt: string
+}
+
+export interface NormalizedTeamMemberRecord {
+  readonly name: string
+  readonly role?: string
+  readonly description?: string
+}
+
+function normalizeTeamInfoArray(teamInfo: unknown): NormalizedTeamMemberRecord[] {
+  if (teamInfo == null) return []
+  let rawList: unknown[] = []
+  if (Array.isArray(teamInfo)) {
+    rawList = teamInfo
+  } else if (typeof teamInfo === 'object') {
+    const obj = teamInfo as Record<string, unknown>
+    const candidate = obj.members ?? obj.agents ?? obj.roles
+    if (Array.isArray(candidate)) rawList = candidate
+  }
+  const out: NormalizedTeamMemberRecord[] = []
+  for (let i = 0; i < rawList.length; i += 1) {
+    const entry = rawList[i]
+    if (typeof entry === 'string' && entry.trim()) {
+      out.push({ name: entry.trim() })
+    } else if (entry && typeof entry === 'object') {
+      const rec = entry as Record<string, unknown>
+      const name =
+        typeof rec.name === 'string' && rec.name.trim()
+          ? rec.name.trim()
+          : typeof rec.id === 'string' && rec.id.trim()
+            ? rec.id.trim()
+            : `成员 #${i + 1}`
+      const role = typeof rec.role === 'string' && rec.role.trim() ? rec.role.trim() : undefined
+      const description =
+        typeof rec.description === 'string' && rec.description.trim()
+          ? rec.description.trim()
+          : typeof rec.prompt === 'string' && rec.prompt.trim()
+            ? rec.prompt.trim()
+            : undefined
+      out.push({ name, ...(role ? { role } : {}), ...(description ? { description } : {}) })
+    }
+  }
+  return out
+}
+
+export function extractTeamMembers(
+  record: Pick<InstalledExpertRecord, 'teamInfo' | 'promptBody' | 'name'>,
+): readonly NormalizedTeamMemberRecord[] {
+  if (record.teamInfo !== undefined) {
+    const direct = normalizeTeamInfoArray(record.teamInfo)
+    if (direct.length > 0) return direct
+  }
+  const marker = '## 专家团成员信息'
+  const idx = record.promptBody.indexOf(marker)
+  if (idx !== -1) {
+    let tail = record.promptBody.slice(idx + marker.length).trim()
+    const nextHeadingIdx = tail.search(/\r?\n##\s+/)
+    if (nextHeadingIdx !== -1) {
+      tail = tail.slice(0, nextHeadingIdx).trim()
+    }
+    const fenceMatch = /^```(?:json)?\s*\r?\n([\s\S]*?)\r?\n```$/i.exec(tail)
+    if (fenceMatch) {
+      tail = fenceMatch[1]!.trim()
+    }
+    try {
+      const parsed = JSON.parse(tail) as unknown
+      const fromJson = normalizeTeamInfoArray(parsed)
+      if (fromJson.length > 0) return fromJson
+    } catch {
+      // Ignore malformed JSON tail
+    }
+  }
+  return []
 }
 
 const MAX_CACHE_TTL_MS = 30_000
@@ -905,7 +978,7 @@ export class YunworkResourcesService {
         if (!existsSync(skillsRoot)) continue
         try {
           for (const entry of readdirSync(skillsRoot, { withFileTypes: true })) {
-            if (!entry.isDirectory()) continue
+            if (!entry.isDirectory() && !entry.isSymbolicLink()) continue
             const skillMd = join(skillsRoot, entry.name, 'SKILL.md')
             if (!existsSync(skillMd)) continue
             const dedupeKey = entry.name.toLowerCase()
@@ -952,6 +1025,51 @@ export class YunworkResourcesService {
       }
     }
     return out
+  }
+
+  resolveLocalSkill (skillId: string): { name: string; description?: string; content: string } | undefined {
+    const target = skillId.trim().toLowerCase()
+    if (!target) return undefined
+
+    const dir = this.profileDir()
+    const home = homedir()
+    const metaMap = this.readSkillsMeta()
+    const candidateRoots = [
+      ...(dir ? [join(dir, 'skills')] : []),
+      ...(this.includeGlobalSkillRoots
+        ? [
+            join(home, '.dsh', 'skills'),
+            join(home, '.agents', 'skills'),
+            join(home, '.yunwork', 'skills'),
+            join(process.cwd(), '.dsh', 'skills'),
+          ]
+        : []),
+    ]
+
+    for (const skillsRoot of candidateRoots) {
+      if (!existsSync(skillsRoot)) continue
+      try {
+        for (const entry of readdirSync(skillsRoot, { withFileTypes: true })) {
+          if (!entry.isDirectory() && !entry.isSymbolicLink()) continue
+          const skillMd = join(skillsRoot, entry.name, 'SKILL.md')
+          if (!existsSync(skillMd)) continue
+          const parsed = parseSkillFrontmatter(skillMd, entry.name, metaMap[entry.name])
+          if (
+            entry.name.toLowerCase() === target ||
+            parsed.name.toLowerCase() === target
+          ) {
+            return {
+              name: parsed.name,
+              ...(parsed.summary ? { description: parsed.summary } : {}),
+              content: readFileSync(skillMd, 'utf8'),
+            }
+          }
+        }
+      } catch {
+        // ignore unreadable skills directory
+      }
+    }
+    return undefined
   }
 
   async listResources (query: ResourcesQuery, signal?: AbortSignal): Promise<YunworkResourcesResponse> {

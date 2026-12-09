@@ -21,6 +21,8 @@ import {
 } from './hub/ComposerDock.tsx'
 import { requestOpenHubTab } from './hub/hub-http.js'
 import { registerSkillInputTrigger } from './hub/skill-trigger.ts'
+import { installEmployeesStyles } from './employees/employees-styles.ts'
+import { EmployeesPanel, EmployeesPanelIcon } from './employees/EmployeesPanel.tsx'
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface LocaleNamespaceMap {
@@ -87,6 +89,7 @@ export function apply (ctx: Context): void {
   }, YunworkAccountSection))
   registerYunworkEntries(ctx, { label: () => t('title') })
   ctx.effect(() => installHubStyles(), 'yunwork: hub styles')
+  ctx.effect(() => installEmployeesStyles(), 'yunwork: employees styles')
 
   ctx.slots.inject('main', () => ctx.slots.register({
     name: 'main',
@@ -109,6 +112,34 @@ export function apply (ctx: Context): void {
     order: 12,
     label: () => '专家·技能·连接器',
   } as never, HubPanelIcon as never))
+
+  ctx.slots.inject('main', () => ctx.slots.register({
+    name: 'main',
+    key: 'yunwork-employees',
+    inject: () => ({
+      onOpenSession: (sessionId: string) => {
+        const uiWorkspace = (ctx as unknown as {
+          get?: (key: string) => { openSession?: (id: string) => void } | undefined
+        }).get?.('uiWorkspace')
+        if (uiWorkspace?.openSession) {
+          uiWorkspace.openSession(sessionId)
+          ;(ctx.layout as unknown as { selectPanel?: (id: string | null) => void })?.selectPanel?.(null)
+          return
+        }
+        if (sessionId && typeof navigator !== 'undefined') {
+          void navigator.clipboard?.writeText(sessionId).catch(() => {})
+        }
+        ;(ctx.layout as unknown as { selectPanel?: (id: string | null) => void })?.selectPanel?.(null)
+      },
+    }),
+  } as never, EmployeesPanel as never))
+
+  ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+    name: 'sidebar.panellist',
+    id: 'yunwork-employees',
+    order: 13,
+    label: () => '数字员工',
+  } as never, EmployeesPanelIcon as never))
 
   ctx.slots.inject('conversation.input.left', () => ctx.slots.register({
     name: 'conversation.input.left',

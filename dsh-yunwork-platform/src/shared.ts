@@ -44,13 +44,92 @@ export const YUNWORK_ROUTES = {
   connectorDisconnect: '/api/yunwork/connectors/disconnect',
   /** POST: verify one connector. */
   connectorVerify: '/api/yunwork/connectors/verify',
-  /**
-   * GET: a read-only report of where the contract, the profile, the credential and the route really are. Every route
+  /** GET: a read-only report of where the contract, the profile, the credential and the route really are. Every route
    * lives under `/api`, which is the only prefix the Host's web transport owns (dsh-client-connection `API_PATH`), so a
    * diagnosis outside it would answer nothing.
    */
   diagnostics: '/api/yunwork/diagnostics',
+  /** GET: list digital employees and built-in templates. */
+  employees: '/api/yunwork/employees',
+  /** POST: create or update a digital employee profile. */
+  employeeSave: '/api/yunwork/employees/save',
+  /** POST: delete a digital employee profile. */
+  employeeDelete: '/api/yunwork/employees/delete',
+  /** GET: list memory entries for a digital employee. */
+  employeeMemories: '/api/yunwork/employees/memories',
+  /** POST: create or update a digital employee memory entry. */
+  employeeMemorySave: '/api/yunwork/employees/memories/save',
+  /** POST: rollback a digital employee memory entry to a historical revision. */
+  employeeMemoryRollback: '/api/yunwork/employees/memories/rollback',
+  /** GET: list digital employee task runs. */
+  tasks: '/api/yunwork/tasks',
+  /** POST: manually trigger a digital employee task run. */
+  taskTrigger: '/api/yunwork/tasks/trigger',
+  /** POST: cancel a queued, running, or waiting task run. */
+  taskCancel: '/api/yunwork/tasks/cancel',
+  /** POST: retry a failed or cancelled task run. */
+  taskRetry: '/api/yunwork/tasks/retry',
+  /** POST: approve or reject a task run waiting for approval. */
+  taskApprove: '/api/yunwork/tasks/approve',
+  /** GET: list digital employee teams. */
+  employeeTeams: '/api/yunwork/employee-teams',
+  /** POST: create or update a digital employee team. */
+  employeeTeamSave: '/api/yunwork/employee-teams/save',
+  /** POST: delete a digital employee team. */
+  employeeTeamDelete: '/api/yunwork/employee-teams/delete',
+  /** GET: list digital employee team runs. */
+  employeeTeamRuns: '/api/yunwork/employee-teams/runs',
+  /** POST: trigger a digital employee team run. */
+  employeeTeamTrigger: '/api/yunwork/employee-teams/trigger',
+  /** POST: confirm or reject a team step waiting for human confirmation. */
+  employeeTeamConfirm: '/api/yunwork/employee-teams/confirm',
+  /** POST: cancel a running or waiting team run. */
+  employeeTeamCancel: '/api/yunwork/employee-teams/cancel',
+  /** GET: list employee memory proposals. */
+  employeeMemoryProposals: '/api/yunwork/employees/memory-proposals',
+  /** POST: accept or dismiss an employee memory proposal. */
+  employeeMemoryProposalResolve: '/api/yunwork/employees/memory-proposals/resolve',
+  /** GET: list IM inbound channels. */
+  imChannels: '/api/yunwork/im/channels',
+  /** POST: create or update an IM inbound channel. */
+  imChannelSave: '/api/yunwork/im/channels/save',
+  /** POST: delete an IM inbound channel. */
+  imChannelDelete: '/api/yunwork/im/channels/delete',
+  /** GET: list IM inbound event records. */
+  imEvents: '/api/yunwork/im/events',
+  /** POST: simulate an inbound IM message locally. */
+  imSimulate: '/api/yunwork/im/simulate',
+  /** POST: AI-assisted draft for a digital employee profile. */
+  employeeDraft: '/api/yunwork/employees/draft',
+  /** GET: export a sanitized digital employee share bundle. */
+  employeeExport: '/api/yunwork/employees/export',
+  /** POST: import a sanitized digital employee share bundle. */
+  employeeImport: '/api/yunwork/employees/import',
+  /** POST: AI-assisted draft for a team SOP. */
+  employeeTeamDraft: '/api/yunwork/employee-teams/draft',
+  /** POST: rollback a team SOP to a historical revision. */
+  employeeTeamRollback: '/api/yunwork/employee-teams/rollback',
+  /** GET: export a sanitized team share bundle. */
+  employeeTeamExport: '/api/yunwork/employee-teams/export',
+  /** POST: import a sanitized team share bundle. */
+  employeeTeamImport: '/api/yunwork/employee-teams/import',
+  /** GET: read one digital employee's security configuration. */
+  employeeSecurity: '/api/yunwork/employees/security',
+  /** POST: save one digital employee's security configuration. */
+  employeeSecuritySave: '/api/yunwork/employees/security/save',
+  /** GET: the tool catalogue and the built-in guard rules the security page draws. */
+  securityCatalog: '/api/yunwork/security/catalog',
+  /** GET: installed plugin bundles and their live rows, for the capability hub. */
+  plugins: '/api/yunwork/plugins',
+  /** POST: enable or disable one plugin bundle or one plugin row. */
+  pluginToggle: '/api/yunwork/plugins/toggle',
 } as const
+
+/** WebServer prefix for anonymous external webhook triggers (`/api/yunwork/webhooks/<triggerId>`). */
+export const YUNWORK_WEBHOOK_PREFIX = '/api/yunwork/webhooks' as const
+
+/** WebServer prefix for anonymous external IM inbound bridge (`/api/yunwork/im/inbound/<channelId>`). */
+export const YUNWORK_IM_BRIDGE_PREFIX = '/api/yunwork/im/inbound' as const
 
 /** The credential reference the model route reads its key from; `llm-pi-ai` resolves it per request. */
 export const YUNWORK_API_KEY_REF = 'YUNWORK_API_KEY'
@@ -365,4 +444,519 @@ export interface YunworkConnectorState {
 
 export interface YunworkConnectorsStatusResponse {
   readonly items: readonly YunworkConnectorState[]
+}
+
+// ---------------------------------------------------------------------------
+// Digital Employees (V1)
+// ---------------------------------------------------------------------------
+
+export type DigitalEmployeeApprovalPolicy = 'auto_approve' | 'ask_high_risk' | 'ask_all'
+
+export type DigitalEmployeeTriggerType = 'manual' | 'interval' | 'cron' | 'webhook' | 'im'
+
+/** Where a trigger's result lands once the run settles. */
+export type DigitalEmployeeDeliveryKind = 'task' | 'im'
+
+export interface DigitalEmployeeTriggerDelivery {
+  readonly kind: DigitalEmployeeDeliveryKind
+  /** IM channel ids the summary is posted to; empty for `task`. */
+  readonly channelIds: readonly string[]
+}
+
+export interface DigitalEmployeeTrigger {
+  readonly id: string
+  readonly type: DigitalEmployeeTriggerType
+  readonly enabled: boolean
+  readonly label: string
+  readonly promptTemplate: string
+  readonly intervalMinutes?: number
+  readonly cronExpr?: string
+  readonly webhookTokenHash?: string
+  readonly webhookTokenPreview?: string
+  readonly lastTriggeredAt?: string
+  readonly nextRunAt?: string
+  /** Result delivery; absent means "only in the task list". */
+  readonly delivery?: DigitalEmployeeTriggerDelivery
+}
+
+/** The three states one tool may be in for a digital employee. */
+export type DigitalEmployeeToolPolicy = 'allow' | 'ask' | 'deny'
+
+/** The rules engine's switchboard: what is checked, what is protected, what each tool may do. */
+export interface DigitalEmployeeSecurityConfig {
+  /** Command and URL guard over the built-in rule table. */
+  readonly toolGuard: {
+    readonly enabled: boolean
+    /** Rule ids the owner switched off; everything else stays armed. */
+    readonly disabledRuleIds: readonly string[]
+  }
+  /** Paths the employee must ask about before reading, writing or deleting. */
+  readonly fileGuard: {
+    readonly enabled: boolean
+    /** Absolute paths; a trailing `/` or `\\` marks a directory. */
+    readonly protectedPaths: readonly string[]
+    /** Restrict IM-triggered runs to the task workspace and the temp directory. */
+    readonly imWorkspaceOnly: boolean
+  }
+  /** Per-tool verdict; a tool absent from the map follows the approval policy. */
+  readonly toolPolicies: Readonly<Record<string, DigitalEmployeeToolPolicy>>
+  /** Force the sandbox to `workspace-write` and refuse to post results outside the machine. */
+  readonly localSecurityMode: boolean
+}
+
+export type DigitalEmployeeSecurityCategory =
+  | 'command_injection'
+  | 'resource_abuse'
+  | 'code_execution'
+  | 'network_abuse'
+  | 'sensitive_file_access'
+  | 'privilege_escalation'
+  | 'shell_evasion'
+
+export type DigitalEmployeeSecuritySeverity = 'CRITICAL' | 'HIGH'
+
+/** One built-in guard rule as the settings page draws it. */
+export interface DigitalEmployeeSecurityRuleView {
+  readonly id: string
+  readonly tools: readonly string[]
+  readonly params: readonly string[]
+  readonly category: DigitalEmployeeSecurityCategory
+  readonly severity: DigitalEmployeeSecuritySeverity
+  readonly title: string
+  readonly description: string
+  readonly remediation: string
+}
+
+/** One tool the running Host exposes, with the group the settings page files it under. */
+export interface DigitalEmployeeToolView {
+  readonly name: string
+  readonly description: string
+  readonly category: string
+}
+
+export interface DigitalEmployeeSecurityCatalog {
+  readonly tools: readonly DigitalEmployeeToolView[]
+  readonly rules: readonly DigitalEmployeeSecurityRuleView[]
+  readonly categories: readonly {
+    readonly id: DigitalEmployeeSecurityCategory
+    readonly label: string
+  }[]
+  readonly severities: readonly {
+    readonly id: DigitalEmployeeSecuritySeverity
+    readonly label: string
+  }[]
+}
+
+export interface DigitalEmployeeSecurityResponse {
+  readonly employeeId: string
+  readonly security: DigitalEmployeeSecurityConfig
+  readonly catalog: DigitalEmployeeSecurityCatalog
+}
+
+/** One plugin bundle the capability hub may switch on or off. */
+export interface YunworkPluginItem {
+  readonly id: string
+  readonly name: string
+  readonly version?: string
+  readonly description?: string
+  readonly source?: string
+  readonly enabled: boolean
+  readonly installed: boolean
+  readonly removable: boolean
+  readonly official: boolean
+  readonly rowCount: number
+  readonly readOnlyReason?: string
+}
+
+export interface YunworkPluginsResponse {
+  readonly items: readonly YunworkPluginItem[]
+  readonly available: boolean
+  readonly note?: string
+}
+
+export interface DigitalEmployeeProfile {
+  readonly id: string
+  readonly name: string
+  readonly roleTitle: string
+  readonly avatar?: string
+  readonly templateId?: string
+  readonly sourceExpertId?: string
+  readonly teamId?: string
+  readonly enabled: boolean
+  readonly responsibilities: string
+  readonly workflow: string
+  readonly redlines: string
+  readonly skillIds: readonly string[]
+  readonly connectorIds: readonly string[]
+  readonly approvalPolicy: DigitalEmployeeApprovalPolicy
+  readonly cwd?: string
+  readonly triggers: readonly DigitalEmployeeTrigger[]
+  /** Guard configuration; absent means the defaults decided by the approval policy. */
+  readonly security?: DigitalEmployeeSecurityConfig
+  readonly createdAt: string
+  readonly updatedAt: string
+}
+
+export type DigitalEmployeeCategory =
+  | 'engineering'
+  | 'product_design'
+  | 'data_ops'
+  | 'support_collab'
+
+export interface DigitalEmployeeTemplate {
+  readonly id: string
+  readonly category?: DigitalEmployeeCategory
+  readonly name: string
+  readonly roleTitle: string
+  readonly avatar?: string
+  readonly summary: string
+  readonly responsibilities: string
+  readonly workflow: string
+  readonly redlines: string
+  readonly defaultApprovalPolicy: DigitalEmployeeApprovalPolicy
+  /** How the role prefers to work, shown on the recruitment detail drawer. */
+  readonly workMode?: string
+  readonly suggestedSkillIds: readonly string[]
+  readonly suggestedConnectorIds: readonly string[]
+}
+
+export type EmployeeMemoryCategory = 'guideline' | 'preference' | 'fact' | 'lesson'
+
+export interface EmployeeMemoryRevision {
+  readonly revisionId: string
+  readonly content: string
+  readonly title: string
+  readonly category: EmployeeMemoryCategory
+  readonly enabled: boolean
+  readonly updatedAt: string
+  readonly reason?: string
+}
+
+export interface EmployeeMemoryEntry {
+  readonly id: string
+  readonly employeeId: string
+  readonly title: string
+  readonly category: EmployeeMemoryCategory
+  readonly content: string
+  readonly enabled: boolean
+  readonly currentRevisionId: string
+  readonly revisions: readonly EmployeeMemoryRevision[]
+  readonly createdAt: string
+  readonly updatedAt: string
+}
+
+export type DigitalEmployeeTaskStatus =
+  | 'queued'
+  | 'running'
+  | 'waiting_approval'
+  | 'succeeded'
+  | 'failed'
+  | 'cancelled'
+
+export interface DigitalEmployeeTaskApproval {
+  readonly requestId: string
+  readonly toolName?: string
+  readonly summary: string
+  readonly requestedAt: string
+  readonly decision?: 'approved' | 'rejected'
+  readonly feedback?: string
+  readonly decidedAt?: string
+  /** The guard rule that raised the request, when a rule did. */
+  readonly ruleId?: string
+  readonly severity?: DigitalEmployeeSecuritySeverity
+  /** The owner never answered, so the request counted as a refusal. */
+  readonly timedOut?: boolean
+  /** Which gate decided without a person: a guard rule, a tool policy, or the approval policy. */
+  readonly decidedBy?: 'tool-guard' | 'file-guard' | 'tool-policy' | 'approval-policy' | 'human'
+}
+
+export type DigitalEmployeeDeliveryStatus = 'skipped' | 'sent' | 'failed' | 'blocked'
+
+export interface DigitalEmployeeTaskDelivery {
+  readonly kind: DigitalEmployeeDeliveryKind
+  readonly channelIds: readonly string[]
+  readonly status: DigitalEmployeeDeliveryStatus
+  readonly error?: string
+  readonly deliveredAt?: string
+}
+
+export interface DigitalEmployeeTaskRun {
+  readonly id: string
+  readonly employeeId: string
+  readonly employeeName: string
+  readonly triggerId?: string
+  readonly triggerType: DigitalEmployeeTriggerType
+  readonly prompt: string
+  readonly sessionId?: string
+  readonly reusedSession?: boolean
+  readonly status: DigitalEmployeeTaskStatus
+  readonly retryOfTaskId?: string
+  readonly attempt: number
+  readonly summary?: string
+  readonly output?: string
+  readonly teamRunId?: string
+  readonly teamStepId?: string
+  readonly error?: string
+  readonly pendingApproval?: DigitalEmployeeTaskApproval
+  readonly approvalHistory: readonly DigitalEmployeeTaskApproval[]
+  /** Where the settled summary was posted, when the trigger asked for delivery. */
+  readonly delivery?: DigitalEmployeeTaskDelivery
+  readonly createdAt: string
+  readonly startedAt?: string
+  readonly finishedAt?: string
+}
+
+// ---------------------------------------------------------------------------
+// Digital Employees V2-A (Teams & SOP Orchestration) & V2-B (Memory Proposals)
+// ---------------------------------------------------------------------------
+
+export type DigitalEmployeeTeamMode = 'sequential' | 'parallel'
+
+export interface DigitalEmployeeTeamStep {
+  readonly id: string
+  readonly employeeId: string
+  readonly roleLabel: string
+  readonly instructionTemplate: string
+  readonly requireHumanConfirm?: boolean
+}
+
+export interface TeamSopRevision {
+  readonly revisionId: string
+  readonly name: string
+  readonly description: string
+  readonly mode: DigitalEmployeeTeamMode
+  readonly steps: readonly DigitalEmployeeTeamStep[]
+  readonly updatedAt: string
+  readonly reason?: string
+}
+
+export interface DigitalEmployeeTeam {
+  readonly id: string
+  readonly name: string
+  readonly description: string
+  readonly sourceTeamId?: string
+  readonly enabled: boolean
+  readonly mode: DigitalEmployeeTeamMode
+  readonly steps: readonly DigitalEmployeeTeamStep[]
+  readonly currentRevisionId?: string
+  readonly revisions?: readonly TeamSopRevision[]
+  readonly createdAt: string
+  readonly updatedAt: string
+}
+
+export type TeamRunStatus =
+  | 'queued'
+  | 'running'
+  | 'waiting_confirm'
+  | 'succeeded'
+  | 'failed'
+  | 'cancelled'
+
+export interface TeamStepRunRecord {
+  readonly stepId: string
+  readonly employeeId: string
+  readonly employeeName: string
+  readonly roleLabel: string
+  readonly taskId?: string
+  readonly status: TeamRunStatus
+  readonly output?: string
+  readonly error?: string
+  readonly startedAt?: string
+  readonly finishedAt?: string
+}
+
+export interface DigitalEmployeeTeamRun {
+  readonly id: string
+  readonly teamId: string
+  readonly teamName: string
+  readonly mode: DigitalEmployeeTeamMode
+  readonly goal: string
+  readonly status: TeamRunStatus
+  readonly currentStepIndex: number
+  readonly steps: readonly TeamStepRunRecord[]
+  readonly finalOutput?: string
+  readonly error?: string
+  readonly createdAt: string
+  readonly startedAt?: string
+  readonly finishedAt?: string
+}
+
+export type MemoryProposalAction = 'add' | 'update' | 'deprecate'
+
+export type MemoryProposalStatus = 'pending' | 'accepted' | 'dismissed'
+
+export interface EmployeeMemoryProposal {
+  readonly id: string
+  readonly employeeId: string
+  readonly employeeName: string
+  readonly taskId: string
+  readonly action: MemoryProposalAction
+  readonly targetMemoryId?: string
+  readonly title: string
+  readonly category: EmployeeMemoryCategory
+  readonly content: string
+  readonly reason: string
+  readonly status: MemoryProposalStatus
+  readonly createdAt: string
+  readonly resolvedAt?: string
+}
+
+// ---------------------------------------------------------------------------
+// Digital Employees V2-C (Unified IM Inbound Adapter & Thread Continuation)
+// ---------------------------------------------------------------------------
+
+export type ImChannelPlatform = 'wecom' | 'feishu' | 'dingtalk' | 'threechat' | 'generic'
+
+export interface ImKeywordRoute {
+  readonly keyword: string
+  readonly employeeId?: string
+  readonly teamId?: string
+}
+
+export interface DigitalEmployeeImChannel {
+  readonly id: string
+  readonly name: string
+  readonly platform: ImChannelPlatform
+  readonly enabled: boolean
+  readonly defaultEmployeeId?: string
+  readonly defaultTeamId?: string
+  readonly keywordRoutes: readonly ImKeywordRoute[]
+  readonly inboundTokenHash: string
+  readonly inboundTokenPreview: string
+  readonly outboundWebhookUrl?: string
+  readonly createdAt: string
+  readonly updatedAt: string
+}
+
+export interface ImThreadSessionBinding {
+  readonly key: string
+  readonly channelId: string
+  readonly threadId: string
+  readonly employeeId: string
+  readonly sessionId: string
+  readonly lastMessageAt: string
+  readonly messageCount: number
+}
+
+export interface ImInboundEventRecord {
+  readonly id: string
+  readonly channelId: string
+  readonly channelName: string
+  readonly platform: ImChannelPlatform
+  readonly threadId: string
+  readonly senderName?: string
+  readonly text: string
+  readonly routedToType: 'employee' | 'team' | 'ignored'
+  readonly routedToId?: string
+  readonly routedToName?: string
+  readonly taskId?: string
+  readonly teamRunId?: string
+  readonly sessionId?: string
+  readonly reusedSession: boolean
+  readonly outboundStatus?: 'skipped' | 'sent' | 'failed'
+  readonly outboundError?: string
+  readonly receivedAt: string
+}
+
+// ---------------------------------------------------------------------------
+// Digital Employees V3 (AI Drafter, SOP Revisions & Sanitized Share Bundles)
+// ---------------------------------------------------------------------------
+
+export interface EmployeeDraftSuggestedTrigger {
+  readonly type: 'cron' | 'interval' | 'webhook'
+  readonly label: string
+  readonly cronExpr?: string
+  readonly intervalMinutes?: number
+  readonly promptTemplate: string
+}
+
+export interface EmployeeDraftResult {
+  readonly draft: {
+    readonly name: string
+    readonly roleTitle: string
+    readonly responsibilities: string
+    readonly workflow: string
+    readonly redlines: string
+    readonly approvalPolicy: DigitalEmployeeApprovalPolicy
+    readonly skillIds: readonly string[]
+    readonly connectorIds: readonly string[]
+    readonly suggestedTrigger?: EmployeeDraftSuggestedTrigger
+  }
+  readonly source: 'llm' | 'heuristic'
+  readonly warning?: string
+}
+
+export interface TeamSopDraftResult {
+  readonly draft: {
+    readonly name: string
+    readonly description: string
+    readonly mode: DigitalEmployeeTeamMode
+    readonly steps: readonly {
+      readonly roleLabel: string
+      readonly employeeId?: string
+      readonly suggestedEmployeeName: string
+      readonly instructionTemplate: string
+      readonly requireHumanConfirm?: boolean
+    }[]
+  }
+  readonly source: 'llm' | 'heuristic'
+  readonly warning?: string
+}
+
+export interface YunworkEmployeeShareBundle {
+  readonly schemaVersion: 1
+  readonly kind: 'yunwork-employee-bundle'
+  readonly exportedAt: string
+  readonly employee: {
+    readonly name: string
+    readonly roleTitle: string
+    readonly responsibilities: string
+    readonly workflow: string
+    readonly redlines: string
+    readonly approvalPolicy: DigitalEmployeeApprovalPolicy
+    readonly skillIds: readonly string[]
+    readonly connectorIds: readonly string[]
+    readonly triggers: readonly {
+      readonly type: DigitalEmployeeTriggerType
+      readonly enabled: boolean
+      readonly label: string
+      readonly promptTemplate: string
+      readonly intervalMinutes?: number
+      readonly cronExpr?: string
+    }[]
+  }
+  readonly memories?: readonly {
+    readonly title: string
+    readonly category: EmployeeMemoryCategory
+    readonly content: string
+    readonly enabled: boolean
+  }[]
+}
+
+export interface YunworkTeamShareBundle {
+  readonly schemaVersion: 1
+  readonly kind: 'yunwork-team-bundle'
+  readonly exportedAt: string
+  readonly team: {
+    readonly name: string
+    readonly description: string
+    readonly mode: DigitalEmployeeTeamMode
+    readonly steps: readonly {
+      readonly refKey: string
+      readonly roleLabel: string
+      readonly instructionTemplate: string
+      readonly requireHumanConfirm?: boolean
+    }[]
+  }
+  readonly members: readonly {
+    readonly refKey: string
+    readonly name: string
+    readonly roleTitle: string
+    readonly responsibilities: string
+    readonly workflow: string
+    readonly redlines: string
+    readonly approvalPolicy: DigitalEmployeeApprovalPolicy
+    readonly skillIds: readonly string[]
+    readonly connectorIds: readonly string[]
+  }[]
 }

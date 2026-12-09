@@ -15,6 +15,19 @@ export interface PluginManagerLike {
   installBundle?(spec: string): Promise<unknown>
   setBundleEnabled?(name: string, enabled: boolean): Promise<unknown>
   setPluginEnabled?(id: string, enabled: boolean): Promise<unknown>
+  listBundles?(): Promise<ReadonlyArray<{
+    readonly name: string
+    readonly version?: string
+    readonly description?: string
+    readonly source?: string
+    readonly enabled?: boolean
+    readonly installed?: boolean
+    readonly removable?: boolean
+    readonly official?: boolean
+    readonly readOnlyReason?: string
+    readonly rows?: ReadonlyArray<{ readonly rowId?: string; readonly moduleName?: string }>
+    readonly meta?: { readonly title?: unknown; readonly description?: unknown }
+  }>>
   listPlugins?(): Promise<ReadonlyArray<{
     readonly entryId: string
     readonly patchId?: string
