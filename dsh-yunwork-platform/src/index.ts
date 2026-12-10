@@ -6,6 +6,13 @@
  * sign-in window the account uses it, and anywhere else the authorize page opens in the system browser.
  */
 import type { Context, Volatile } from '@deepseek-ai/cordis'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import { collectHumanActions, filterBoardTasks, summarizeBoard, toBoardTasks } from './host/employees/board.js'
+import { buildTaskDetail, listTriggerRuns } from './host/employees/task-detail.js'
+
+const ignoredHumanActionIds = new Set<string>()
+import type { ConnectionFetchMethod } from '@deepseek-ai/dsh-client-connection'
 import type {} from '@deepseek-ai/dsh-client-connection'
 import type {} from '@deepseek-ai/dsh-settings'
 import z from '@deepseek-ai/schemastery'
@@ -16,6 +23,7 @@ import {
   type DigitalEmployeeTaskStatus,
   type DigitalEmployeeTriggerType,
   type EmployeeMemoryCategory,
+  type FsBrowseErrorBody,
   type MemoryProposalStatus,
   type YunworkProblem,
   type YunworkReply,
@@ -36,6 +44,7 @@ import {
   type UserQuestionRequestEventLike,
 } from './host/employees/runner.js'
 import { DigitalEmployeeSecurityConfigSchema, type SaveDigitalEmployeeInput } from './host/employees/registry.js'
+import { handleTaskTriggerRequest } from './host/employees/task-trigger.js'
 import type { SaveEmployeeMemoryInput } from './host/employees/memory.js'
 import {
   DigitalEmployeeTeamRegistry,
@@ -50,6 +59,13 @@ import {
 } from './host/employees/im-bridge.js'
 import { EmployeeAiDrafter } from './host/employees/ai-drafter.js'
 import { EmployeeResultDelivery } from './host/employees/delivery.js'
+import { createDirectory, FsBrowseError, listDirectory, resetDriveCache } from './host/employees/fs-browse.js'
+import {
+  EMPLOYEE_WORKSPACE_TITLE,
+  ensureEmployeeWorkspace,
+  resetEmployeeWorkspaceCache,
+  type EmployeeWorkspaceContext,
+} from './host/employees/workspace.js'
 import { resolveSecurityConfig, SecurityCatalogService } from './host/employees/security/index.js'
 import { YunworkPluginService } from './host/plugins.js'
 import {
@@ -96,6 +112,49 @@ export function apply (ctx: Context, config: Config): void {
   })
   const settings = new YunworkSettings(ctx, config)
   installYunworkAccount(ctx, config, settings)
+}
+
+/** One route entry: a path, the method it answers, and the handler that runs for it. */
+type RouteEntry = readonly [string, ConnectionFetchMethod, (body: Record<string, unknown>, request: Request) => Promise<unknown>]
+
+/**
+ * Register a route table on the Host connection, grouping entries that share a path.
+ *
+ * The Host keys exact routes by path alone and throws on a second registration for the same path, which aborts the
+ * plugin and takes every later route with it. So one path answering several methods is registered once, with all of
+ * its methods, and dispatches on `request.method`; a method the path does not answer never reaches the Host.
+ * @param inner - Context carrying the connection service.
+ * @param entries - Route table, possibly holding several methods for one path.
+ * @param respond - Wraps one handler into the envelope that route family answers with.
+ */
+function registerRouteTable (
+  inner: Context,
+  entries: readonly RouteEntry[],
+  respond: (
+    request: Request,
+    run: (body: Record<string, unknown>, request: Request) => Promise<unknown>,
+  ) => Promise<Response>,
+): void {
+  const byPath = new Map<string, Map<ConnectionFetchMethod, RouteEntry[2]>>()
+  for (const [path, method, run] of entries) {
+    const methods = byPath.get(path) ?? new Map<ConnectionFetchMethod, RouteEntry[2]>()
+    methods.set(method, run)
+    byPath.set(path, methods)
+  }
+  for (const [path, methods] of byPath) {
+    inner.connection.fetch.register({
+      path,
+      methods: [...methods.keys()],
+      requestBody: 'buffered',
+      fetch: (request: Request) => {
+        const method = request.method === 'POST' ? 'POST' : 'GET'
+        const run = methods.get(method)
+        // The Host only routes the methods registered above, so an unregistered method cannot arrive here.
+        if (run === undefined) return Promise.resolve(Response.json({ error: { code: 'failed' } }, { status: 405 }))
+        return respond(request, (body, req) => run(body, req))
+      },
+    })
+  }
 }
 
 /**
@@ -193,6 +252,14 @@ function installYunworkAccount (ctx: Context, config: Config, settings: YunworkS
 
     const resolveActiveProfileDir = (): string | undefined =>
       activeProfileDir ?? (inner as unknown as { profileContext?: { dir?: string } }).profileContext?.dir
+    // The directory every employee session is rooted in: inside the Profile when there is one, so it travels with the
+    // user's data, and under the home directory otherwise (a headless Host may have no Profile).
+    const employeeWorkspaceDir = (): string => {
+      const profileDir = resolveActiveProfileDir()
+      return profileDir
+        ? join(profileDir, 'employees-workspace')
+        : join(homedir(), '.dsh-yunwork', 'employees-workspace')
+    }
     const employeeRuntime = new DigitalEmployeeRuntime({
       profileDir: resolveActiveProfileDir,
       resolveSkillById: (id) => resources.resolveLocalSkill(id),
@@ -328,6 +395,21 @@ function installYunworkAccount (ctx: Context, config: Config, settings: YunworkS
     }).inject(['sessionController'], (scCtx) => {
       if (scCtx.sessionController) employeeRuntime.setSessionController(scCtx.sessionController)
     })
+    // Session isolation: one Workspace owns every employee session, so they never show up in the main sidebar's
+    // ungrouped list. Registration is best-effort — when it is unavailable the runtime keeps filing sessions by `cwd`.
+    ;(inner as unknown as {
+      inject: (deps: string[], fn: (wCtx: EmployeeWorkspaceContext) => void) => void
+    }).inject(['workspaceRegistry'], (wCtx) => {
+      void ensureEmployeeWorkspace(wCtx, employeeWorkspaceDir(), EMPLOYEE_WORKSPACE_TITLE)
+        .then((workspaceId) => { employeeRuntime.setEmployeeWorkspaceId(workspaceId) })
+        .catch((error: unknown) => {
+          console.warn('[yunwork-platform] Employee workspace isolation is unavailable', error)
+        })
+    })
+    inner.effect(() => () => {
+      resetEmployeeWorkspaceCache()
+      resetDriveCache()
+    }, 'yunwork employee workspace and folder browser caches')
     ;(inner as unknown as {
       inject: (deps: string[], fn: (ctx: {
         effect?: (cb: () => void) => void
@@ -385,9 +467,12 @@ function installYunworkAccount (ctx: Context, config: Config, settings: YunworkS
       on?: (
         ev: string,
         cb: (req: UserQuestionRequestEventLike, next: () => Promise<UserQuestionAnswerLike>) => Promise<UserQuestionAnswerLike>,
+        options?: { readonly prepend?: boolean },
       ) => void
-    }).on?.('user-questions/request', (req, next) =>
-      employeeRuntime.handleUserQuestionRequest(req, next),
+    }).on?.(
+      'user-questions/request',
+      (req, next) => employeeRuntime.handleUserQuestionRequest(req, next),
+      { prepend: true },
     )
     ;(inner as unknown as {
       on?: (ev: string, cb: (payload: { agent?: import('./host/resources.js').AgentLike; error?: unknown }) => void) => void
@@ -404,7 +489,7 @@ function installYunworkAccount (ctx: Context, config: Config, settings: YunworkS
         void employeeRuntime.onAgentDisposed(agent.id)
       }
     })
-    const routes: [string, 'GET' | 'POST', (body: Record<string, unknown>, request: Request) => Promise<unknown>][] = [
+    const routes: RouteEntry[] = [
       [YUNWORK_ROUTES.state, 'GET', async () => undefined],
       [YUNWORK_ROUTES.signIn, 'POST', () => current.signIn()],
       [YUNWORK_ROUTES.cancel, 'POST', async (body) => { current.cancel(String(body.id ?? '')) }],
@@ -560,6 +645,127 @@ function installYunworkAccount (ctx: Context, config: Config, settings: YunworkS
         await plugins.toggle({ kind, id, enabled: body.enabled })
         return plugins.list()
       }],
+      [YUNWORK_ROUTES.employeeSessionMessages, 'GET', async (_body, request) => {
+        const url = new URL(request.url)
+        const employeeId = url.searchParams.get('employeeId')?.trim() ?? ''
+        if (!employeeId) throw new Error('missing employeeId')
+        const sessionId = url.searchParams.get('sessionId')?.trim() || undefined
+        const taskId = url.searchParams.get('taskId')?.trim() || undefined
+        const allTasks = await employeeRuntime.taskStore.list({ employeeId })
+        const matched = allTasks
+          .filter((t) => {
+            if (sessionId) return t.sessionId === sessionId
+            if (taskId) return t.id === taskId
+            return false
+          })
+          .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+        const items: Array<{
+          id: string
+          taskId: string
+          sessionId?: string
+          role: 'user' | 'assistant'
+          content: string
+          createdAt: string
+          status?: (typeof matched)[number]['status']
+          error?: string
+        }> = []
+        for (const t of matched) {
+          if (t.messages && t.messages.length > 0) {
+            for (const m of t.messages) {
+              items.push({
+                id: m.id,
+                taskId: t.id,
+                ...(t.sessionId ? { sessionId: t.sessionId } : {}),
+                role: m.role,
+                content: m.text,
+                createdAt: m.createdAt,
+                ...(m.status ? { status: m.status } : {}),
+                ...(m.error ? { error: m.error } : {}),
+              })
+            }
+            const lastMsg = t.messages[t.messages.length - 1]
+            if (
+              lastMsg?.role === 'user' &&
+              (t.status === 'running' || t.status === 'queued' || t.status === 'waiting_approval')
+            ) {
+              const liveOutput = employeeRuntime.getLiveOutput(t.id)?.trim()
+              items.push({
+                id: `${t.id}-assistant-live-${t.attempt}`,
+                taskId: t.id,
+                ...(t.sessionId ? { sessionId: t.sessionId } : {}),
+                role: 'assistant',
+                content:
+                  liveOutput ||
+                  (t.status === 'waiting_approval' ? '正在等待你的安全审批…' : '正在思考与执行中…'),
+                createdAt: t.startedAt ?? t.createdAt,
+                status: t.status,
+              })
+            }
+            continue
+          }
+
+          items.push({
+            id: `${t.id}-user`,
+            taskId: t.id,
+            ...(t.sessionId ? { sessionId: t.sessionId } : {}),
+            role: 'user',
+            content: t.prompt,
+            createdAt: t.createdAt,
+          })
+          const liveOutput = employeeRuntime.getLiveOutput(t.id)
+          const reply = t.output?.trim() || liveOutput?.trim() || t.summary?.trim() || ''
+          if (reply || t.error || t.status === 'running' || t.status === 'queued' || t.status === 'waiting_approval') {
+            items.push({
+              id: `${t.id}-assistant`,
+              taskId: t.id,
+              ...(t.sessionId ? { sessionId: t.sessionId } : {}),
+              role: 'assistant',
+              content:
+                reply ||
+                (t.status === 'waiting_approval'
+                  ? '正在等待你的安全审批…'
+                  : t.status === 'running' || t.status === 'queued'
+                    ? '正在思考与执行中…'
+                    : ''),
+              createdAt: t.finishedAt ?? t.startedAt ?? t.createdAt,
+              status: t.status,
+              ...(t.error ? { error: t.error } : {}),
+            })
+          }
+        }
+        const activeTarget = matched[matched.length - 1]
+        // A question only exists while its task is still live; a finished task must never show a stale prompt.
+        const pendingQuestion =
+          activeTarget &&
+          (activeTarget.status === 'running' ||
+            activeTarget.status === 'queued' ||
+            activeTarget.status === 'waiting_approval')
+            ? employeeRuntime.getPendingQuestion(activeTarget.id)
+            : undefined
+        return { items, ...(pendingQuestion ? { pendingQuestion } : {}) }
+      }],
+      [YUNWORK_ROUTES.employeeModels, 'GET', async () => {
+        const view = await current.models.view()
+        const items = view.models.map((m) => ({
+          id: m.id,
+          label: m.id,
+          provider: PI_AI_ENTRY,
+        }))
+        const chatDefault =
+          items.find((m) => !/(embedding|tts|whisper|image|rerank)/i.test(m.id))?.id ??
+          items[0]?.id
+        return { items, ...(chatDefault ? { defaultModelId: chatDefault } : {}) }
+      }],
+      [YUNWORK_ROUTES.employeeAnswerQuestion, 'POST', async (body) => {
+        const taskId = String(body.taskId ?? '').trim()
+        if (!taskId) throw new Error('missing taskId')
+        const skipped = body.skipped === true
+        const answers = Array.isArray(body.answers)
+          ? (body.answers as Array<{ id: string; selected: string[]; custom?: string }>)
+          : undefined
+        const ok = employeeRuntime.answerUserQuestion({ taskId, answers, skipped })
+        return { ok }
+      }],
       [YUNWORK_ROUTES.employeeMemories, 'GET', async (_body, request) => {
         const url = new URL(request.url)
         const employeeId = url.searchParams.get('employeeId')?.trim() ?? ''
@@ -596,6 +802,40 @@ function installYunworkAccount (ctx: Context, config: Config, settings: YunworkS
         )
         return { item }
       }],
+      [YUNWORK_ROUTES.employeeMemoryVersions, 'GET', async (_body, req) => {
+        const sp = new URL(req.url, 'http://localhost').searchParams
+        const employeeId = String(sp.get('employeeId') ?? '').trim()
+        const memoryId = String(sp.get('memoryId') ?? '').trim()
+        if (!employeeId || !memoryId) throw new Error('missing employeeId or memoryId')
+        const entries = await employeeRuntime.memoryStore.list(employeeId)
+        const entry = entries.find((e) => e.id === memoryId)
+        if (!entry) throw new Error(`记忆条目不存在：${memoryId}`)
+        return { items: entry.revisions, currentRevisionId: entry.currentRevisionId }
+      }],
+      [YUNWORK_ROUTES.employeeMemoryDiff, 'GET', async (_body, req) => {
+        const sp = new URL(req.url, 'http://localhost').searchParams
+        const employeeId = String(sp.get('employeeId') ?? '').trim()
+        const memoryId = String(sp.get('memoryId') ?? '').trim()
+        const fromRev = String(sp.get('fromRev') ?? '').trim()
+        const toRev = String(sp.get('toRev') ?? '').trim()
+        if (!employeeId || !memoryId || !fromRev || !toRev) {
+          throw new Error('missing employeeId, memoryId, fromRev, or toRev')
+        }
+        return employeeRuntime.memoryStore.diffRevisions(employeeId, memoryId, fromRev, toRev)
+      }],
+      [YUNWORK_ROUTES.employeeMemoryDocument, 'GET', async (_body, req) => {
+        const sp = new URL(req.url, 'http://localhost').searchParams
+        const employeeId = String(sp.get('employeeId') ?? '').trim()
+        if (!employeeId) throw new Error('missing employeeId')
+        return { text: await employeeRuntime.memoryStore.readDocument(employeeId) }
+      }],
+      [YUNWORK_ROUTES.employeeMemoryDocument, 'POST', async (body) => {
+        const employeeId = String(body.employeeId ?? '').trim()
+        const text = typeof body.text === 'string' ? body.text : ''
+        const reason = typeof body.reason === 'string' ? body.reason : undefined
+        if (!employeeId) throw new Error('missing employeeId')
+        return { item: await employeeRuntime.memoryStore.writeDocument(employeeId, text, reason) }
+      }],
       [YUNWORK_ROUTES.tasks, 'GET', async (_body, request) => {
         const url = new URL(request.url)
         const employeeId = url.searchParams.get('employeeId')?.trim() || undefined
@@ -612,44 +852,82 @@ function installYunworkAccount (ctx: Context, config: Config, settings: YunworkS
         const status = rawStatus as DigitalEmployeeTaskStatus | undefined
         const triggerType = rawTriggerType as DigitalEmployeeTriggerType | undefined
         const limitRaw = url.searchParams.get('limit')
-        const limit = limitRaw ? Number(limitRaw) : undefined
+        const parsedLimit = limitRaw ? Number(limitRaw) : undefined
+        // An unbounded list re-reads and re-parses the whole task file for every poll; cap it by default.
+        const limit =
+          parsedLimit !== undefined && Number.isInteger(parsedLimit) && parsedLimit > 0
+            ? parsedLimit
+            : 200
         return {
           items: await employeeRuntime.taskStore.list({
             employeeId,
             status,
             triggerType,
-            ...(limit && Number.isInteger(limit) && limit > 0 ? { limit } : {}),
+            limit,
           }),
         }
       }],
-      [YUNWORK_ROUTES.taskTrigger, 'POST', async (body) => {
-        const employeeId = String(body.employeeId ?? '').trim()
-        if (!employeeId) throw new Error('missing employeeId')
-        const triggerId = typeof body.triggerId === 'string' ? body.triggerId.trim() : undefined
-        let prompt = typeof body.prompt === 'string' ? body.prompt.trim() : ''
-        let triggerType: DigitalEmployeeTriggerType = 'manual'
-        if (triggerId) {
-          const emp = await employeeRuntime.registry.get(employeeId)
-          const trg = emp?.triggers.find((t) => t.id === triggerId)
-          if (!trg) throw new Error(`触发器不存在：${triggerId}`)
-          triggerType = trg.type
-          if (!prompt) {
-            prompt = trg.promptTemplate.trim() || `执行触发器任务：${trg.label}`
-          }
-        }
-        if (!prompt) throw new Error('missing prompt')
-        const task = await employeeRuntime.triggerTask({
-          employeeId,
-          triggerId,
-          triggerType,
-          prompt,
-        })
-        return { task }
-      }],
+      [YUNWORK_ROUTES.taskTrigger, 'POST', async (body) => handleTaskTriggerRequest(body, employeeRuntime)],
       [YUNWORK_ROUTES.taskCancel, 'POST', async (body) => {
         const taskId = String(body.taskId ?? '').trim()
         if (!taskId) throw new Error('missing taskId')
-        return { task: await employeeRuntime.cancelTask(taskId) }
+        const reason = typeof body.reason === 'string' ? body.reason : undefined
+        return { task: await employeeRuntime.cancelTask(taskId, reason) }
+      }],
+      [YUNWORK_ROUTES.taskDetail, 'GET', async (_body, req) => {
+        const sp = new URL(req.url, 'http://localhost').searchParams
+        const taskId = String(sp.get('taskId') ?? '').trim()
+        if (!taskId) throw new Error('missing taskId')
+        const task = await employeeRuntime.taskStore.get(taskId)
+        if (!task) throw new Error(`任务不存在：${taskId}`)
+        const employee = await employeeRuntime.registry.get(task.employeeId)
+        return buildTaskDetail(task, employee)
+      }],
+      [YUNWORK_ROUTES.taskTriggerRuns, 'GET', async (_body, req) => {
+        const sp = new URL(req.url, 'http://localhost').searchParams
+        const triggerId = String(sp.get('triggerId') ?? '').trim()
+        if (!triggerId) throw new Error('missing triggerId')
+        const limit = sp.get('limit') ? Number(sp.get('limit')) : 20
+        const offset = sp.get('offset') ? Number(sp.get('offset')) : 0
+        const tasks = await employeeRuntime.taskStore.list({ triggerId })
+        return listTriggerRuns(tasks, triggerId, limit, offset)
+      }],
+      [YUNWORK_ROUTES.boardTasks, 'GET', async (_body, req) => {
+        const sp = new URL(req.url, 'http://localhost').searchParams
+        const [tasks, teamRuns] = await Promise.all([
+          employeeRuntime.taskStore.list(),
+          teamRunner.listRuns(),
+        ])
+        const all = toBoardTasks(tasks, teamRuns)
+        const items = filterBoardTasks(all, {
+          q: sp.get('q') ?? undefined,
+          status: sp.get('status') ?? undefined,
+          source: sp.get('source') ?? undefined,
+          assigneeId: sp.get('assigneeId') ?? undefined,
+          range: (sp.get('range') as '7d' | '30d' | '90d' | 'all' | null) ?? 'all',
+        })
+        return { items, summary: summarizeBoard(items) }
+      }],
+      [YUNWORK_ROUTES.boardSummary, 'GET', async () => {
+        const [tasks, teamRuns] = await Promise.all([
+          employeeRuntime.taskStore.list(),
+          teamRunner.listRuns(),
+        ])
+        return summarizeBoard(toBoardTasks(tasks, teamRuns))
+      }],
+      [YUNWORK_ROUTES.humanActions, 'GET', async () => {
+        const [tasks, teamRuns, proposals] = await Promise.all([
+          employeeRuntime.taskStore.list(),
+          teamRunner.listRuns(),
+          memoryProposalStore.list(),
+        ])
+        return { items: collectHumanActions(tasks, teamRuns, proposals, ignoredHumanActionIds) }
+      }],
+      [YUNWORK_ROUTES.humanActionIgnore, 'POST', async (body) => {
+        const id = String(body.id ?? '').trim()
+        if (!id) throw new Error('missing id')
+        ignoredHumanActionIds.add(id)
+        return { ok: true }
       }],
       [YUNWORK_ROUTES.taskRetry, 'POST', async (body) => {
         const taskId = String(body.taskId ?? '').trim()
@@ -841,10 +1119,71 @@ function installYunworkAccount (ctx: Context, config: Config, settings: YunworkS
         importTeamBundle(body.bundle ?? body, teamRegistry, employeeRuntime.registry),
       ],
     ]
-    for (const [path, method, run] of routes) {
-      inner.connection.fetch.register({ path, methods: [method], requestBody: 'buffered', fetch: (request: Request) => act(request, body => run(body, request)) })
+    // The Host keys exact routes by path alone and throws on a second registration, so one path that answers several
+    // methods is registered once and dispatches on `request.method`. Registering per method instead would abort the
+    // whole plugin at the second `register`, taking every later route with it.
+    registerRouteTable(inner, routes, (request, run) => act(request, (body) => run(body, request)))
+    // The folder browser answers with its own envelope: a refusal is `{ error: { code, message } }` and carries the
+    // status the code implies (`400`, or `409` for `exists`), because none of it depends on the account state `act`
+    // attaches to every other route.
+    const actFsBrowse = async (
+      request: Request,
+      run: (body: Record<string, unknown>, request: Request) => Promise<unknown>,
+    ): Promise<Response> => {
+      let body: Record<string, unknown> = {}
+      if (request.method === 'POST') {
+        try {
+          const text = await request.text()
+          const parsed: unknown = text.trim() === '' ? {} : JSON.parse(text)
+          if (typeof parsed === 'object' && parsed !== null) body = parsed as Record<string, unknown>
+        } catch {
+          return Response.json(
+            { error: { code: 'invalid-path', message: '请求体不是合法 JSON' } } satisfies FsBrowseErrorBody,
+            { status: 400, headers: NO_STORE },
+          )
+        }
+      }
+      try {
+        return Response.json({ result: await run(body, request) } satisfies YunworkReply, { headers: NO_STORE })
+      } catch (error) {
+        if (error instanceof FsBrowseError) {
+          return Response.json(
+            { error: { code: error.code, message: error.message } } satisfies FsBrowseErrorBody,
+            { status: error.status, headers: NO_STORE },
+          )
+        }
+        const message = error instanceof Error ? error.message : String(error)
+        console.error('[yunwork-platform] Folder browser failed:', message, error)
+        return Response.json(
+          { error: { code: 'directory-unreadable', message } } satisfies FsBrowseErrorBody,
+          { status: 400, headers: NO_STORE },
+        )
+      }
     }
-    (inner as unknown as {
+    const fsBrowseRoutes: RouteEntry[] = [
+      [YUNWORK_ROUTES.employeeFsBrowse, 'GET', (_body, request) => {
+        const url = new URL(request.url)
+        const path = url.searchParams.get('path')?.trim() ?? ''
+        const rawLimit = url.searchParams.get('limit')?.trim() ?? ''
+        const limit = rawLimit === '' ? Number.NaN : Number(rawLimit)
+        const includeHidden = url.searchParams.get('includeHidden')
+        return listDirectory({
+          ...(path !== '' ? { path } : {}),
+          includeHidden: includeHidden === '1' || includeHidden === 'true',
+          ...(Number.isInteger(limit) && limit > 0 ? { limit } : {}),
+        })
+      }],
+      [YUNWORK_ROUTES.employeeFsMkdir, 'POST', async (body) => ({
+        path: await createDirectory({
+          path: typeof body.path === 'string' ? body.path : '',
+          name: typeof body.name === 'string' ? body.name : '',
+        }),
+      })],
+    ]
+    registerRouteTable(inner, fsBrowseRoutes, (request, run) => actFsBrowse(request, run))
+    // The cast is bound to a name first: a call expression ending the previous statement would otherwise continue
+    // into the leading parenthesis below.
+    const llmHost = inner as unknown as {
       inject: (
         deps: string[],
         fn: (ctx: {
@@ -860,7 +1199,8 @@ function installYunworkAccount (ctx: Context, config: Config, settings: YunworkS
           on: (ev: string, cb: () => void) => void
         }) => void,
       ) => void
-    }).inject(['llm'], (llmCtx) => {
+    }
+    llmHost.inject(['llm'], (llmCtx) => {
       const restoreDiscovery = installYunworkModelDiscovery(
         llmCtx.llm,
         () => current.syncModels({ force: true, reason: 'manual' }),

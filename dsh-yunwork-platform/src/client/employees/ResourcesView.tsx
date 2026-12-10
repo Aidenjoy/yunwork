@@ -1,11 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
-import type {
-  DigitalEmployeeProfile,
-  DigitalEmployeeTeam,
-  YunworkConnectorState,
-  YunworkPluginItem,
-  YunworkPluginsResponse,
-  YunworkResourceItem,
+import { SemanticIconBadge, type SemanticIconKind } from './RoleAvatar.js'
+import {
+  sameResource,
+  type DigitalEmployeeProfile,
+  type DigitalEmployeeTeam,
+  type YunworkConnectorState,
+  type YunworkPluginItem,
+  type YunworkPluginsResponse,
+  type YunworkResourceItem,
 } from '../../shared.js'
 import {
   connectConnector,
@@ -73,6 +75,10 @@ export function ResourcesView({
   const [busyId, setBusyId] = useState<string | null>(null)
   const [pluginState, setPluginState] = useState<YunworkPluginsResponse | null>(null)
   const [skillCatalog, setSkillCatalog] = useState<readonly YunworkResourceItem[]>(skills)
+  const [skillTotal, setSkillTotal] = useState<number>(skills.length)
+  const [loadingMoreSkills, setLoadingMoreSkills] = useState(false)
+  const [categoryFilter, setCategoryFilter] = useState<string>('all')
+  const [bindSearch, setBindSearch] = useState('')
   const [binding, setBinding] = useState<{
     readonly kind: 'skill' | 'connector'
     readonly id: string
@@ -92,13 +98,20 @@ export function ResourcesView({
     }
   }, [])
 
-  const loadSkills = useCallback(async () => {
+  const loadSkills = useCallback(async (append = false, offset = 0) => {
+    if (append) setLoadingMoreSkills(true)
     try {
-      const response = await fetchResources({ kind: 'skill', limit: 200 })
-      setSkillCatalog(response.items)
+      const response = await fetchResources({ kind: 'skill', limit: 100, offset })
+      setSkillTotal(response.total)
+      setSkillCatalog((prev) => (append ? [...prev, ...response.items] : response.items))
     } catch {
       // A deployment without a resources gateway still shows what is installed locally.
-      setSkillCatalog(skills)
+      if (!append) {
+        setSkillCatalog(skills)
+        setSkillTotal(skills.length)
+      }
+    } finally {
+      if (append) setLoadingMoreSkills(false)
     }
   }, [skills])
 
@@ -242,17 +255,35 @@ export function ResourcesView({
         </div>
       </div>
 
-      <div className="emp-res-cards">
+      <div className="emp-res-seg-nav" role="tablist" aria-label="能力与资源分类">
         {BOARD_DEFS.map((def) => (
           <button
             key={def.id}
             type="button"
-            className={`emp-res-card ${board === def.id ? 'active' : ''}`}
-            onClick={() => setBoard(def.id)}
+            role="tab"
+            aria-selected={board === def.id}
+            className={`emp-res-seg-item ${board === def.id ? 'active' : ''}`}
+            onClick={() => {
+              setBoard(def.id)
+              setCategoryFilter('all')
+            }}
           >
-            <div className="emp-res-card-label">{def.label}</div>
-            <div className="emp-res-card-count">{counts[def.id]}</div>
-            <div className="emp-res-card-hint">{def.hint}</div>
+            <SemanticIconBadge
+              kind={
+                (
+                  {
+                    plugins: 'plugin',
+                    skills: 'skill',
+                    connectors: 'connector',
+                    experts: 'expert',
+                    teams: 'team',
+                  } as Record<string, SemanticIconKind>
+                )[def.id] ?? 'plugin'
+              }
+              size="sm"
+            />
+            <span className="emp-res-seg-label">{def.label}</span>
+            <span className="emp-res-seg-count">{counts[def.id]}</span>
           </button>
         ))}
       </div>
@@ -337,58 +368,118 @@ export function ResourcesView({
         </div>
       )}
 
-      {board === 'skills' && (
-        <div className="emp-list">
-          {filteredSkills.length === 0 ? (
-            <div className="emp-empty">没有匹配的技能。可在「专家·技能·连接器」面板安装更多。</div>
-          ) : (
-            filteredSkills.map((item) => (
-              <div key={item.id} className="emp-row-card">
-                <div className="emp-row-top">
-                  <div style={{ minWidth: 0 }}>
-                    <div className="emp-sec-tool-name">
-                      {item.name}
-                      {item.installed && <span className="emp-pill emp-pill-success">已安装</span>}
-                    </div>
-                    <div className="emp-sec-tool-desc">{item.description || item.summary || item.id}</div>
+      {board === 'skills' && (() => {
+        const skillCategories = Array.from(
+          new Set(skillCatalog.map((s) => s.category || '未分类')),
+        )
+        const visibleSkills = categoryFilter === 'all'
+          ? filteredSkills
+          : filteredSkills.filter((s) => (s.category || '未分类') === categoryFilter)
+        return (
+          <div className="emp-res-split">
+            <aside className="emp-res-sidebar">
+              <button
+                type="button"
+                className={`emp-res-cat-row ${categoryFilter === 'all' ? 'active' : ''}`}
+                onClick={() => setCategoryFilter('all')}
+              >
+                <span>全部技能</span>
+                <span className="emp-res-cat-count">{filteredSkills.length}</span>
+              </button>
+              {skillCategories.map((cat) => {
+                const count = filteredSkills.filter((s) => (s.category || '未分类') === cat).length
+                return (
+                  <button
+                    key={cat}
+                    type="button"
+                    className={`emp-res-cat-row ${categoryFilter === cat ? 'active' : ''}`}
+                    onClick={() => setCategoryFilter(cat)}
+                  >
+                    <span>{cat}</span>
+                    <span className="emp-res-cat-count">{count}</span>
+                  </button>
+                )
+              })}
+            </aside>
+            <div className="emp-res-main">
+              {visibleSkills.length === 0 ? (
+                <div className="emp-empty-4part">
+                  <svg width="72" height="72" viewBox="0 0 72 72" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+                    <rect x="14" y="14" width="44" height="44" rx="10" />
+                    <path d="M26 36h20M36 26v20" strokeLinecap="round" />
+                  </svg>
+                  <div className="emp-empty-4part-title">没有匹配的技能</div>
+                  <div className="emp-empty-4part-desc">尝试清空搜索词或切换左侧分类筛选。</div>
+                  <button type="button" className="emp-btn emp-btn-sm" onClick={() => { setQuery(''); setCategoryFilter('all') }}>
+                    重置筛选
+                  </button>
+                </div>
+              ) : (
+                <>
+                  <div className="emp-res-grid">
+                    {visibleSkills.map((item) => (
+                      <div key={item.id} className="emp-row-card">
+                        <div className="emp-row-top">
+                          <div style={{ minWidth: 0 }}>
+                            <div className="emp-sec-tool-name">
+                              {item.name}
+                              {item.installed && <span className="emp-pill emp-pill-success">已安装</span>}
+                            </div>
+                            <div className="emp-sec-tool-desc">{item.description || item.summary || item.id}</div>
+                          </div>
+                          <div className="emp-row-actions">
+                            {item.installed ? (
+                              <button
+                                type="button"
+                                className="emp-btn emp-btn-sm"
+                                disabled={busyId === `skill-${item.id}`}
+                                onClick={() => openBinding('skill', item)}
+                              >
+                                绑定到员工
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                className="emp-btn emp-btn-primary emp-btn-sm"
+                                disabled={busyId === `skill-${item.id}`}
+                                onClick={() => void handleInstallSkill(item)}
+                              >
+                                安装
+                              </button>
+                            )}
+                            {item.installed && (
+                              <button
+                                type="button"
+                                className="emp-btn emp-btn-danger emp-btn-sm"
+                                disabled={busyId === `skill-${item.id}`}
+                                onClick={() => void handleUninstallSkill(item)}
+                              >
+                                卸载
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    ))}
                   </div>
-                  <div className="emp-row-actions">
-                    {item.installed ? (
+                  {skillCatalog.length < skillTotal && (
+                    <div style={{ textAlign: 'center', marginTop: 14 }}>
                       <button
                         type="button"
                         className="emp-btn emp-btn-sm"
-                        disabled={busyId === `skill-${item.id}`}
-                        onClick={() => openBinding('skill', item)}
+                        disabled={loadingMoreSkills}
+                        onClick={() => void loadSkills(true, skillCatalog.length)}
                       >
-                        绑定到员工
+                        {loadingMoreSkills ? '加载中…' : `加载更多（已显示 ${skillCatalog.length} / 共 ${skillTotal} 条）`}
                       </button>
-                    ) : (
-                      <button
-                        type="button"
-                        className="emp-btn emp-btn-primary emp-btn-sm"
-                        disabled={busyId === `skill-${item.id}`}
-                        onClick={() => void handleInstallSkill(item)}
-                      >
-                        安装
-                      </button>
-                    )}
-                    {item.installed && (
-                      <button
-                        type="button"
-                        className="emp-btn emp-btn-danger emp-btn-sm"
-                        disabled={busyId === `skill-${item.id}`}
-                        onClick={() => void handleUninstallSkill(item)}
-                      >
-                        卸载
-                      </button>
-                    )}
-                  </div>
-                </div>
-              </div>
-            ))
-          )}
-        </div>
-      )}
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+        )
+      })()}
 
       {board === 'connectors' && (
         <div className="emp-list">
@@ -533,37 +624,69 @@ export function ResourcesView({
 
             {employees.length === 0 ? (
               <div className="emp-empty">还没有数字员工，先到招聘市场上岗一位。</div>
-            ) : (
-              <div className="emp-list">
-                {employees.map((employee) => {
-                  const already = binding.kind === 'skill'
-                    ? employee.skillIds.includes(binding.id)
-                    : employee.connectorIds.includes(binding.id)
-                  const checked = bindSelection.includes(employee.id)
-                  return (
+            ) : (() => {
+              const filteredEmployees = employees.filter((e) =>
+                matchesQuery(bindSearch, e.name, e.roleTitle),
+              )
+              const allSelected =
+                filteredEmployees.length > 0 &&
+                filteredEmployees.every((e) => bindSelection.includes(e.id))
+              return (
+                <>
+                  <div className="emp-sec-tool-toolbar" style={{ marginBottom: 10 }}>
+                    <input
+                      className="emp-input"
+                      placeholder="搜索数字员工姓名或岗位…"
+                      value={bindSearch}
+                      onChange={(e) => setBindSearch(e.target.value)}
+                    />
                     <button
-                      key={employee.id}
                       type="button"
-                      className={`emp-sec-bind-row ${checked ? 'checked' : ''}`}
-                      onClick={() =>
-                        setBindSelection((prev) =>
-                          prev.includes(employee.id)
-                            ? prev.filter((id) => id !== employee.id)
-                            : [...prev, employee.id],
-                        )
-                      }
+                      className="emp-btn emp-btn-sm"
+                      onClick={() => {
+                        if (allSelected) {
+                          const visibleIds = new Set(filteredEmployees.map((e) => e.id))
+                          setBindSelection((prev) => prev.filter((id) => !visibleIds.has(id)))
+                        } else {
+                          setBindSelection((prev) => Array.from(new Set([...prev, ...filteredEmployees.map((e) => e.id)])))
+                        }
+                      }}
                     >
-                      <span className={`emp-check-badge ${checked ? 'done' : ''}`}>{checked ? '✓' : ''}</span>
-                      <span className="emp-sec-tool-main">
-                        <span className="emp-sec-tool-name">{employee.name}</span>
-                        <span className="emp-sec-tool-desc">{employee.roleTitle}</span>
-                      </span>
-                      {already && <span className="emp-pill emp-pill-success">已绑定</span>}
+                      {allSelected ? '取消全选' : '全选'}
                     </button>
-                  )
-                })}
-              </div>
-            )}
+                  </div>
+                  <div className="emp-list">
+                    {filteredEmployees.map((employee) => {
+                      const already = binding.kind === 'skill'
+                        ? employee.skillIds.some((id) => sameResource(id, binding.id))
+                        : employee.connectorIds.some((id) => sameResource(id, binding.id))
+                      const checked = bindSelection.includes(employee.id)
+                      return (
+                        <button
+                          key={employee.id}
+                          type="button"
+                          className={`emp-sec-bind-row ${checked ? 'checked' : ''}`}
+                          onClick={() =>
+                            setBindSelection((prev) =>
+                              prev.includes(employee.id)
+                                ? prev.filter((id) => id !== employee.id)
+                                : [...prev, employee.id],
+                            )
+                          }
+                        >
+                          <span className={`emp-check-badge ${checked ? 'done' : ''}`}>{checked ? '✓' : ''}</span>
+                          <span className="emp-sec-tool-main">
+                            <span className="emp-sec-tool-name">{employee.name}</span>
+                            <span className="emp-sec-tool-desc">{employee.roleTitle}</span>
+                          </span>
+                          {already && <span className="emp-pill emp-pill-success">已绑定</span>}
+                        </button>
+                      )
+                    })}
+                  </div>
+                </>
+              )
+            })()}
 
             <div className="emp-modal-footer">
               <button type="button" className="emp-btn" onClick={() => setBinding(null)}>

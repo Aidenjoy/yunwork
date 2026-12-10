@@ -292,8 +292,8 @@ export function evaluateToolCall (input: ToolCallEvaluationInput): ToolCallDecis
     const protectedPaths = security.fileGuard.protectedPaths
     for (const candidate of candidates) {
       for (const protectedPath of protectedPaths) {
-        const isDirectory = protectedPath.endsWith('/')
-        const target = protectedPath.replace(/\/+$/, '')
+        const isDirectory = protectedPath.endsWith('/') || protectedPath.endsWith('\\')
+        const target = protectedPath.replace(/[/\\]+$/, '')
         const hit = isDirectory
           ? isInside(candidate, target, platform)
           : normalizeForCompare(candidate, platform) === normalizeForCompare(target, platform)

@@ -125,6 +125,17 @@ export function exportEmployeeBundle(
   }
 }
 
+/**
+ * A share bundle comes from outside, so it can never switch the tool guard off.
+ * @param policy - the policy the bundle asks for.
+ * @returns the policy to store, with `auto_approve` clamped to `ask_high_risk`.
+ */
+function clampImportedApprovalPolicy(
+  policy: DigitalEmployeeProfile['approvalPolicy'],
+): DigitalEmployeeProfile['approvalPolicy'] {
+  return policy === 'auto_approve' ? 'ask_high_risk' : policy
+}
+
 export async function importEmployeeBundle(
   rawBundle: unknown,
   employeeRegistry: DigitalEmployeeRegistry,
@@ -141,7 +152,7 @@ export async function importEmployeeBundle(
     responsibilities: bundle.employee.responsibilities,
     workflow: bundle.employee.workflow,
     redlines: bundle.employee.redlines,
-    approvalPolicy: bundle.employee.approvalPolicy,
+    approvalPolicy: clampImportedApprovalPolicy(bundle.employee.approvalPolicy),
     skillIds: bundle.employee.skillIds,
     connectorIds: bundle.employee.connectorIds,
     triggers: bundle.employee.triggers.map((t) => ({
@@ -155,15 +166,21 @@ export async function importEmployeeBundle(
   })
 
   let importedMemoriesCount = 0
-  for (const mem of bundle.memories ?? []) {
-    await memoryStore.save(saved.employee.id, {
-      title: mem.title,
-      category: mem.category,
-      content: mem.content,
-      enabled: mem.enabled,
-      reason: '从分享包导入',
-    })
-    importedMemoriesCount += 1
+  try {
+    for (const mem of bundle.memories ?? []) {
+      await memoryStore.save(saved.employee.id, {
+        title: mem.title,
+        category: mem.category,
+        content: mem.content,
+        enabled: mem.enabled,
+        reason: '从分享包导入',
+      })
+      importedMemoriesCount += 1
+    }
+  } catch (error) {
+    // A half-imported bundle must not leave an employee behind that no bundle can complete.
+    await employeeRegistry.delete(saved.employee.id).catch(() => {})
+    throw error
   }
 
   return {
@@ -237,49 +254,59 @@ export async function importTeamBundle(
   const bundle = TeamShareBundleSchema.parse(rawBundle)
   const existingEmployees = await employeeRegistry.list()
   const empIdByRef = new Map<string, string>()
+  const createdEmployeeIds: string[] = []
   let createdEmployeesCount = 0
 
-  for (const member of bundle.members) {
-    const matched = existingEmployees.find(
-      (e) =>
-        e.name.toLowerCase() === member.name.toLowerCase() &&
-        e.roleTitle.toLowerCase() === member.roleTitle.toLowerCase(),
-    )
-    if (matched) {
-      empIdByRef.set(member.refKey, matched.id)
-    } else {
-      const created = await employeeRegistry.save({
-        name: member.name,
-        roleTitle: member.roleTitle,
-        responsibilities: member.responsibilities,
-        workflow: member.workflow,
-        redlines: member.redlines,
-        approvalPolicy: member.approvalPolicy,
-        skillIds: member.skillIds,
-        connectorIds: member.connectorIds,
-      })
-      empIdByRef.set(member.refKey, created.employee.id)
-      createdEmployeesCount += 1
-    }
-  }
-
-  const team = await teamRegistry.save({
-    name: bundle.team.name,
-    description: bundle.team.description,
-    mode: bundle.team.mode,
-    steps: bundle.team.steps.map((s) => {
-      const employeeId = empIdByRef.get(s.refKey)
-      if (!employeeId) throw new Error(`分享包缺少成员引用：${s.refKey}`)
-      return {
-        employeeId,
-        roleLabel: s.roleLabel,
-        instructionTemplate: s.instructionTemplate,
-        ...(s.requireHumanConfirm !== undefined
-          ? { requireHumanConfirm: s.requireHumanConfirm }
-          : {}),
+  try {
+    for (const member of bundle.members) {
+      const matched = existingEmployees.find(
+        (e) =>
+          e.name.toLowerCase() === member.name.toLowerCase() &&
+          e.roleTitle.toLowerCase() === member.roleTitle.toLowerCase(),
+      )
+      if (matched) {
+        empIdByRef.set(member.refKey, matched.id)
+      } else {
+        const created = await employeeRegistry.save({
+          name: member.name,
+          roleTitle: member.roleTitle,
+          responsibilities: member.responsibilities,
+          workflow: member.workflow,
+          redlines: member.redlines,
+          approvalPolicy: clampImportedApprovalPolicy(member.approvalPolicy),
+          skillIds: member.skillIds,
+          connectorIds: member.connectorIds,
+        })
+        empIdByRef.set(member.refKey, created.employee.id)
+        createdEmployeeIds.push(created.employee.id)
+        createdEmployeesCount += 1
       }
-    }),
-  })
+    }
 
-  return { team, createdEmployeesCount }
+    const team = await teamRegistry.save({
+      name: bundle.team.name,
+      description: bundle.team.description,
+      mode: bundle.team.mode,
+      steps: bundle.team.steps.map((s) => {
+        const employeeId = empIdByRef.get(s.refKey)
+        if (!employeeId) throw new Error(`分享包缺少成员引用：${s.refKey}`)
+        return {
+          employeeId,
+          roleLabel: s.roleLabel,
+          instructionTemplate: s.instructionTemplate,
+          ...(s.requireHumanConfirm !== undefined
+            ? { requireHumanConfirm: s.requireHumanConfirm }
+            : {}),
+        }
+      }),
+    })
+
+    return { team, createdEmployeesCount }
+  } catch (error) {
+    // Members created for a team that could not be saved would be orphans; remove them before rethrowing.
+    for (const id of createdEmployeeIds) {
+      await employeeRegistry.delete(id).catch(() => {})
+    }
+    throw error
+  }
 }

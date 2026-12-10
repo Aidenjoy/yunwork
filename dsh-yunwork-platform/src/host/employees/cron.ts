@@ -72,7 +72,18 @@ function parseCronField(rawField: string, spec: CronFieldSpec): Set<number> | nu
   return values.size > 0 ? values : null
 }
 
-function parseCronExpression(expr: string): readonly [Set<number>, Set<number>, Set<number>, Set<number>, Set<number>] | null {
+type ParsedCron = {
+  readonly minutes: Set<number>
+  readonly hours: Set<number>
+  readonly daysOfMonth: Set<number>
+  readonly months: Set<number>
+  readonly daysOfWeek: Set<number>
+  /** True when the field was written as something other than `*`, which is what Vixie Cron keys the OR rule on. */
+  readonly dayOfMonthRestricted: boolean
+  readonly dayOfWeekRestricted: boolean
+}
+
+function parseCronExpression(expr: string): ParsedCron | null {
   const parts = expr.trim().split(/\s+/)
   if (parts.length !== 5) return null
 
@@ -86,19 +97,45 @@ function parseCronExpression(expr: string): readonly [Set<number>, Set<number>, 
     parsed.push(set)
   }
 
-  return parsed as unknown as readonly [Set<number>, Set<number>, Set<number>, Set<number>, Set<number>]
+  const [minutes, hours, daysOfMonth, months, daysOfWeek] = parsed as [
+    Set<number>,
+    Set<number>,
+    Set<number>,
+    Set<number>,
+    Set<number>,
+  ]
+  return {
+    minutes,
+    hours,
+    daysOfMonth,
+    months,
+    daysOfWeek,
+    dayOfMonthRestricted: (parts[2] ?? '').trim() !== '*',
+    dayOfWeekRestricted: (parts[4] ?? '').trim() !== '*',
+  }
 }
 
-type ParsedCron = readonly [Set<number>, Set<number>, Set<number>, Set<number>, Set<number>]
+/**
+ * Day-of-month / day-of-week matching.
+ *
+ * Vixie Cron ORs the two when both are restricted (`0 9 1 * 1` fires on the 1st and on every Monday);
+ * when only one is restricted the other is `*` and the AND reduces to that single condition.
+ */
+function matchesDay(parsed: ParsedCron, date: Date): boolean {
+  const dayOfMonthMatches = parsed.daysOfMonth.has(date.getDate())
+  const dayOfWeekMatches = parsed.daysOfWeek.has(date.getDay())
+  if (parsed.dayOfMonthRestricted && parsed.dayOfWeekRestricted) {
+    return dayOfMonthMatches || dayOfWeekMatches
+  }
+  return dayOfMonthMatches && dayOfWeekMatches
+}
 
 function matchesParsedCron(parsed: ParsedCron, date: Date): boolean {
-  const [minutes, hours, daysOfMonth, months, daysOfWeek] = parsed
   return (
-    minutes.has(date.getMinutes()) &&
-    hours.has(date.getHours()) &&
-    daysOfMonth.has(date.getDate()) &&
-    months.has(date.getMonth() + 1) &&
-    daysOfWeek.has(date.getDay())
+    parsed.minutes.has(date.getMinutes()) &&
+    parsed.hours.has(date.getHours()) &&
+    matchesDay(parsed, date) &&
+    parsed.months.has(date.getMonth() + 1)
   )
 }
 
@@ -127,7 +164,7 @@ export function computeNextRunAt(
     const parsed = parseCronExpression(trigger.cronExpr)
     if (!parsed) return undefined
 
-    const [minutes, hours, daysOfMonth, months, daysOfWeek] = parsed
+    const { minutes, hours, months } = parsed
     let candidate = new Date(fromDate.getTime())
     candidate.setSeconds(0, 0)
     candidate.setMinutes(candidate.getMinutes() + 1)
@@ -138,7 +175,7 @@ export function computeNextRunAt(
         candidate = new Date(candidate.getFullYear(), candidate.getMonth() + 1, 1, 0, 0, 0, 0)
         continue
       }
-      if (!daysOfMonth.has(candidate.getDate()) || !daysOfWeek.has(candidate.getDay())) {
+      if (!matchesDay(parsed, candidate)) {
         candidate = new Date(
           candidate.getFullYear(),
           candidate.getMonth(),
@@ -170,4 +207,28 @@ export function computeNextRunAt(
   }
 
   return undefined
+}
+
+export function validateCron(expr: string): boolean {
+  return validateCronExpr(expr)
+}
+
+export function nextRuns(expr: string, count: number, from = new Date()): string[] {
+  if (!validateCronExpr(expr) || count <= 0) return []
+  const out: string[] = []
+  let cursor = new Date(from.getTime())
+  const limit = Math.min(20, Math.max(1, count))
+  for (let i = 0; i < limit; i++) {
+    const next = computeNextRunAt(
+      {
+        type: 'cron',
+        cronExpr: expr,
+      },
+      cursor,
+    )
+    if (!next) break
+    out.push(next.toISOString())
+    cursor = new Date(next.getTime() + 60_000)
+  }
+  return out
 }

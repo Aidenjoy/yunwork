@@ -404,7 +404,7 @@ describe('security catalogue', () => {
     expect(catalog.tools[2]?.category).toBe('general')
     expect(catalog.rules).toHaveLength(29)
     expect(catalog.categories).toHaveLength(7)
-    expect(catalog.severities.map((item) => item.id)).toEqual(['CRITICAL', 'HIGH'])
+    expect(catalog.severities.map((item) => item.id)).toEqual(['CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFO'])
   })
 
   it('survives a host that has not published its tools yet', () => {

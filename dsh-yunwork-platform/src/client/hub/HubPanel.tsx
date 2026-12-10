@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Button, IconAppsAddOutlineRegular, IconCloseOutlineRegular, Pill, Tag } from '@deepseek-ai/dsh-client-ui-primitives'
 import {
+  sameResource,
   YUNWORK_ROUTES,
   type YunworkConnectorsStatusResponse,
   type YunworkConnectorState,
@@ -148,6 +149,8 @@ export function HubPanel ({ getActiveSessionId, onAttachmentChanged, onTryConnec
       if (q) params.set('q', q)
       if (category) params.set('category', category)
       if (recommended) params.set('recommended', 'true')
+      if (viewScope === 'installed') params.set('installed', 'true')
+      if (viewScope === 'cloud') params.set('installed', 'false')
       params.set('limit', '24')
       params.set('offset', String(targetOffset))
       if (forceRefresh) params.set('refresh', '1')
@@ -186,7 +189,7 @@ export function HubPanel ({ getActiveSessionId, onAttachmentChanged, onTryConnec
     } finally {
       if (seq === requestSeqRef.current) setLoading(false)
     }
-  }, [category, kind, offset, q, recommended])
+  }, [category, kind, offset, q, recommended, viewScope])
 
   useEffect(() => {
     const forceRefresh = pendingRefreshRef.current
@@ -341,7 +344,8 @@ export function HubPanel ({ getActiveSessionId, onAttachmentChanged, onTryConnec
   }
 
   const visibleConnectors = kind === 'connector'
-    ? connectors.filter((c) => {
+    ? connectors.filter((c, idx, arr) => {
+        if (arr.findIndex(other => sameResource(other.id, c.id)) !== idx) return false
         if (viewScope === 'installed') return c.status === 'connected'
         if (viewScope === 'cloud') return c.status !== 'connected'
         if (!q) return true
@@ -350,7 +354,10 @@ export function HubPanel ({ getActiveSessionId, onAttachmentChanged, onTryConnec
       })
     : []
 
-  const visibleItems = items.filter((item) => {
+  const visibleItems = items.filter((item, idx, arr) => {
+    if (item.kind === 'connector' && arr.findIndex(other => other.kind === 'connector' && sameResource(other.id, item.id)) !== idx) {
+      return false
+    }
     if (viewScope === 'installed') return item.installed === true
     if (viewScope === 'cloud') return item.installed !== true
     return true
@@ -359,7 +366,7 @@ export function HubPanel ({ getActiveSessionId, onAttachmentChanged, onTryConnec
 
   return (
     <div className="yunHubPage">
-      <header className="yunHubHeader">
+      <header className="yunHubHeader" data-window-drag>
         <div>
           <h1>专家·技能·连接器</h1>
           <p>浏览并接入云大师生态专家预设、本地技能与 MCP 连接器</p>
@@ -394,9 +401,9 @@ export function HubPanel ({ getActiveSessionId, onAttachmentChanged, onTryConnec
             ))}
           </div>
           <div className="yunHubTabs">
-            <Pill active={viewScope === 'all'} onClick={() => setViewScope('all')}>全部</Pill>
-            <Pill active={viewScope === 'installed'} onClick={() => setViewScope('installed')}>已安装</Pill>
-            <Pill active={viewScope === 'cloud'} onClick={() => setViewScope('cloud')}>云端</Pill>
+            <Pill active={viewScope === 'all'} onClick={() => { setViewScope('all'); setOffset(0) }}>全部</Pill>
+            <Pill active={viewScope === 'installed'} onClick={() => { setViewScope('installed'); setOffset(0) }}>已安装</Pill>
+            <Pill active={viewScope === 'cloud'} onClick={() => { setViewScope('cloud'); setOffset(0) }}>云端</Pill>
             <Pill active={recommended} onClick={() => { setRecommended(v => !v); setOffset(0) }}>仅看推荐</Pill>
           </div>
         </div>
@@ -544,13 +551,22 @@ export function HubPanel ({ getActiveSessionId, onAttachmentChanged, onTryConnec
                         </Button>
                       ) : <span />}
 
+                      {item.requiresConfig ? (
+                        <Tag>{item.configHint ? '需授权 / 需配置' : '需配置'}</Tag>
+                      ) : null}
                       {item.installed ? (
                         <Button variant="outline" size="sm" disabled={busyId === item.id} onClick={() => void handleUninstall(item)}>
                           {busyId === item.id ? '处理中…' : '卸载'}
                         </Button>
                       ) : (
-                        <Button variant="primary" size="sm" disabled={busyId === item.id || !canInstall} onClick={() => void handleInstall(item)}>
-                          {busyId === item.id ? '安装中…' : '安装'}
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          disabled={busyId === item.id || !canInstall}
+                          title={!canInstall ? (item.configHint || '该资源当前不可一键安装，请点击详情查看配置说明') : undefined}
+                          onClick={() => void handleInstall(item)}
+                        >
+                          {busyId === item.id ? '安装中…' : item.requiresConfig ? '需配置' : '安装'}
                         </Button>
                       )}
                     </div>
@@ -558,7 +574,7 @@ export function HubPanel ({ getActiveSessionId, onAttachmentChanged, onTryConnec
                 )
               })}
             </div>
-            {items.length < total && viewScope === 'all' && (
+            {items.length < total && (
               <div style={{ textAlign: 'center', marginTop: 18 }}>
                 <Button variant="outline" size="sm" disabled={loading} onClick={() => setOffset(items.length)}>
                   {loading ? '加载中…' : `加载更多（${items.length}/${total}）`}

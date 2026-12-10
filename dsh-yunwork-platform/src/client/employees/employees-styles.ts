@@ -1,6 +1,7 @@
 export const EMPLOYEES_CSS = `
 .emp-root {
   display: flex;
+  flex-direction: column;
   height: 100%;
   width: 100%;
   overflow: hidden;
@@ -9,6 +10,150 @@ export const EMPLOYEES_CSS = `
   font-size: 13px;
   line-height: 1.5;
   box-sizing: border-box;
+}
+
+/* ── Top Horizontal Navigation (54px) ── */
+.emp-topbar {
+  height: 54px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 0 20px;
+  background: var(--dsw-alias-bg-layer-1);
+  /* 10% of label-primary resolves to a 10%-black hairline on the light theme
+     and inverts to a 10% white one on the dark theme — the separator weight
+     QoderWake uses (its border-tertiary is a 10% black). The old border-l1
+     (4% black) was 2.5x fainter, which is what made the top bar, the section
+     rules and the drawer heads blend into their surroundings. */
+  border-bottom: 1px solid color-mix(in srgb, var(--dsw-alias-label-primary) 10%, transparent);
+}
+
+/* macOS hiddenInset titlebar: the traffic lights and the shell.leading controls
+   are painted inside the page's own top edge. AppFrame publishes their height on
+   the root as --dsh-frame-top-clearance (48px in both sidebar states), and the
+   head row takes that inset — so the tabs and the quick switcher start below the
+   lights, never under them. Windows needs nothing here: the frame already pads
+   every column by --dsh-windows-titlebar-height, and the head row is what
+   carries the window drag (data-window-drag in the markup). */
+html[data-platform='darwin'] .emp-topbar {
+  /* The panel sets border-box on every descendant, so the inset has to grow the
+     row instead of eating its 44px content height: min-height carries the two
+     together and the tab strip keeps its full row. */
+  min-height: calc(44px + var(--dsh-frame-top-clearance, 48px));
+  padding-top: var(--dsh-frame-top-clearance, 48px);
+  /* Declared as well as marked: the mark gives the shell this row's drag
+     geometry, and the declaration keeps it draggable on its own. */
+  -webkit-app-region: drag;
+}
+
+/* The clickable chrome opts out of that drag: base.css already subtracts
+   buttons/inputs inside a marked row, so these wrappers only pin the boxes that
+   hold them — and keep the tab strip scrollable instead of draggable. */
+.emp-topbar-tabs,
+.emp-topbar-right,
+.emp-ws-chat-head,
+.emp-row-actions {
+  -webkit-app-region: no-drag;
+}
+
+.emp-topbar-left {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  min-width: 0;
+}
+
+.emp-topbar-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+  white-space: nowrap;
+}
+
+.emp-topbar-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+}
+
+/* QoderWake's nav item, 1:1: a 28px square-cornered 13px row rather than the
+   36px pill this used to be. 28px is also what the macOS strip can afford —
+   44px of content height = 8px + 28px + 8px — so the tabs never push the row
+   past the clearance formula pinned by window-chrome.spec.ts. */
+.emp-topbar-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--ds-transition-duration) var(--ds-ease-in-out),
+    color var(--ds-transition-duration) var(--ds-ease-in-out);
+}
+
+.emp-topbar-tab:hover {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+/* One flat fill and a heavier word, instead of the old two-layer brand wash
+   (12% tint + 28% outline) that read like a focused, disabled select box.
+   9% of label-primary lands near QoderWake's nav-item fill in the light theme
+   and inverts to a 9% white lift in the dark theme. */
+.emp-topbar-tab.active {
+  color: var(--dsw-alias-label-primary);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 9%, transparent);
+  border-color: transparent;
+  font-weight: 600;
+}
+
+.emp-topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.emp-topbar-emp-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.emp-topbar-emp-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--dsw-alias-label-primary) 10%, transparent);
+  background: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-primary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.emp-topbar-emp-select {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  cursor: pointer;
+  width: 100%;
+  height: 100%;
 }
 
 .emp-root *,
@@ -24,7 +169,7 @@ export const EMPLOYEES_CSS = `
   display: flex;
   flex-direction: column;
   background: var(--dsw-alias-bg-module-platform);
-  border-right: 1px solid var(--dsw-alias-border-l1);
+  border-right: 1px solid color-mix(in srgb, var(--dsw-alias-label-primary) 10%, transparent);
   padding: 16px 10px 12px;
   overflow-y: auto;
 }
@@ -80,7 +225,7 @@ export const EMPLOYEES_CSS = `
   font-weight: 400;
   cursor: pointer;
   text-align: left;
-  transition: background 140ms ease, color 140ms ease;
+  transition: background var(--ds-transition-duration) var(--ds-ease-in-out), color var(--ds-transition-duration) var(--ds-ease-in-out);
 }
 
 .emp-nav-item:hover {
@@ -125,7 +270,7 @@ export const EMPLOYEES_CSS = `
 
 .emp-nav-divider {
   height: 1px;
-  background: var(--dsw-alias-border-l1);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 10%, transparent);
   margin: 6px 8px 12px;
 }
 
@@ -263,9 +408,15 @@ export const EMPLOYEES_CSS = `
   display: flex;
   align-items: center;
   gap: 20px;
-  border-bottom: 1px solid var(--dsw-alias-border-l1);
+  border-bottom: 1px solid color-mix(in srgb, var(--dsw-alias-label-primary) 10%, transparent);
   margin-bottom: 20px;
   overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+.emp-tabs::-webkit-scrollbar {
+  display: none;
 }
 
 .emp-tab {
@@ -278,7 +429,7 @@ export const EMPLOYEES_CSS = `
   color: var(--dsw-alias-label-secondary);
   cursor: pointer;
   white-space: nowrap;
-  transition: color 140ms ease;
+  transition: color var(--ds-transition-duration) var(--ds-ease-in-out);
 }
 
 .emp-tab:hover {
@@ -332,8 +483,12 @@ export const EMPLOYEES_CSS = `
   font-size: 14px;
   line-height: 1.5;
   resize: vertical;
-  outline: none;
   font-family: inherit;
+}
+
+.emp-dispatch-textarea:focus-visible {
+  outline: 2px solid var(--dsw-focus-ring-color);
+  outline-offset: 2px;
 }
 
 .emp-dispatch-textarea::placeholder {
@@ -347,7 +502,7 @@ export const EMPLOYEES_CSS = `
   gap: 12px;
   margin-top: 10px;
   padding-top: 10px;
-  border-top: 1px solid var(--dsw-alias-border-l1);
+  border-top: 1px solid color-mix(in srgb, var(--dsw-alias-label-primary) 10%, transparent);
   flex-wrap: wrap;
 }
 
@@ -386,8 +541,15 @@ export const EMPLOYEES_CSS = `
   color: var(--dsw-alias-label-primary);
   font-size: 13px;
   font-family: inherit;
-  outline: none;
-  transition: border-color 140ms ease;
+  transition: border-color var(--ds-transition-duration) var(--ds-ease-in-out);
+}
+
+.emp-input:focus-visible,
+.emp-textarea:focus-visible,
+.yunEmpInput:focus-visible,
+.yunEmpTextarea:focus-visible {
+  outline: 2px solid var(--dsw-focus-ring-color);
+  outline-offset: 1px;
 }
 
 .emp-input::placeholder,
@@ -424,13 +586,18 @@ export const EMPLOYEES_CSS = `
   font-size: 12px;
 }
 
+/* 28px / 4px: the two button families (default and primary, plus the segmented
+   tab buttons below) now share one control height and one corner so a row of
+   mixed actions lines up. Icon-only buttons keep their own square sizing and
+   are deliberately not touched. */
 .emp-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
-  padding: 6px 12px;
-  border-radius: 6px;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 4px;
   border: 1px solid var(--dsw-alias-border-l2);
   background: var(--dsw-alias-bg-layer-2);
   color: var(--dsw-alias-label-primary);
@@ -438,7 +605,7 @@ export const EMPLOYEES_CSS = `
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
-  transition: background 140ms ease, border-color 140ms ease, opacity 140ms ease;
+  transition: background var(--ds-transition-duration) var(--ds-ease-in-out), border-color var(--ds-transition-duration) var(--ds-ease-in-out), opacity var(--ds-transition-duration) var(--ds-ease-in-out);
 }
 
 .emp-btn:hover:not(:disabled) {
@@ -484,9 +651,10 @@ export const EMPLOYEES_CSS = `
 }
 
 .emp-btn-sm {
-  padding: 4px 10px;
+  height: 24px;
+  padding: 0 10px;
   font-size: 11px;
-  border-radius: 6px;
+  border-radius: 4px;
 }
 
 /* ── Pills & Status Tags ── */
@@ -539,7 +707,7 @@ export const EMPLOYEES_CSS = `
   border: 1px solid var(--dsw-alias-border-l1);
   border-radius: 10px;
   padding: 12px 14px;
-  transition: border-color 140ms ease;
+  transition: border-color var(--ds-transition-duration) var(--ds-ease-in-out);
 }
 
 .emp-row-card:hover {
@@ -633,8 +801,15 @@ export const EMPLOYEES_CSS = `
   overflow: hidden;
   background: var(--dsw-alias-bg-layer-1);
   border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: 8px;
+  border-radius: var(--dsw-radius-md, 12px);
   color: var(--dsw-alias-label-primary);
+  /* A dialog has to cast a shadow the eye can find. --dsw-elevation-panel is a
+     3%/2% whisper on purpose (it belongs to in-flow cards), so the two floating
+     layers are derived from the mask token instead: 22% of 48% black lands on
+     10.6% and 13% lands on 6.2% — QoderWake's dialog keyline pair, and it stays
+     black-based in the dark theme where label-primary would invert. */
+  box-shadow: 0 12px 32px color-mix(in srgb, var(--dsw-alias-bg-mask-3) 22%, transparent),
+    0 2px 6px color-mix(in srgb, var(--dsw-alias-bg-mask-3) 13%, transparent);
 }
 
 .emp-modal {
@@ -649,7 +824,7 @@ export const EMPLOYEES_CSS = `
   justify-content: space-between;
   gap: 12px;
   padding: 14px 18px;
-  border-bottom: 1px solid var(--dsw-alias-border-l1);
+  border-bottom: 1px solid color-mix(in srgb, var(--dsw-alias-label-primary) 10%, transparent);
   flex-shrink: 0;
 }
 
@@ -681,7 +856,7 @@ export const EMPLOYEES_CSS = `
   justify-content: flex-end;
   gap: 8px;
   padding: 12px 18px;
-  border-top: 1px solid var(--dsw-alias-border-l1);
+  border-top: 1px solid color-mix(in srgb, var(--dsw-alias-label-primary) 10%, transparent);
   flex-shrink: 0;
 }
 
@@ -709,6 +884,9 @@ export const EMPLOYEES_CSS = `
 }
 
 /* ── Global Toast ── */
+/* The toast floats with no backdrop under it, so without a shadow it read as a
+   piece of body copy stuck to the corner. 62%/46% of the 48% mask token is
+   ~30%/22% black — QoderWake's two-layer message shadow. */
 .emp-toast {
   position: fixed;
   top: 18px;
@@ -724,6 +902,8 @@ export const EMPLOYEES_CSS = `
   color: var(--dsw-alias-label-primary);
   font-size: 12px;
   font-weight: 500;
+  box-shadow: 0 6px 16px color-mix(in srgb, var(--dsw-alias-bg-mask-3) 62%, transparent),
+    0 3px 6px color-mix(in srgb, var(--dsw-alias-bg-mask-3) 46%, transparent);
 }
 
 .emp-toast.error {
@@ -898,8 +1078,9 @@ export const EMPLOYEES_CSS = `
 }
 
 .yunEmpTabBtn {
-  padding: 5px 12px;
-  border-radius: 6px;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 4px;
   border: 1px solid var(--dsw-alias-border-l2);
   background: var(--dsw-alias-bg-layer-2);
   color: var(--dsw-alias-label-secondary);
@@ -1011,7 +1192,7 @@ export const EMPLOYEES_CSS = `
 
 .emp-accordion-body {
   padding: 10px 12px 12px;
-  border-top: 1px solid var(--dsw-alias-border-l1);
+  border-top: 1px solid color-mix(in srgb, var(--dsw-alias-label-primary) 10%, transparent);
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -1052,7 +1233,7 @@ export const EMPLOYEES_CSS = `
   font-size: 12px;
   font-weight: 500;
   padding: 5px 12px;
-  border-radius: 6px;
+  border-radius: 4px;
   cursor: pointer;
 }
 
@@ -1112,6 +1293,10 @@ export const EMPLOYEES_CSS = `
   flex-direction: column;
   overflow: hidden;
   color: var(--dsw-alias-label-primary);
+  /* Same two derived layers as .emp-modal: a right-hand drawer needs its own
+     edge shadow to separate from the dimmed page behind it. */
+  box-shadow: 0 12px 32px color-mix(in srgb, var(--dsw-alias-bg-mask-3) 22%, transparent),
+    0 2px 6px color-mix(in srgb, var(--dsw-alias-bg-mask-3) 13%, transparent);
 }
 
 .emp-drawer-head {
@@ -1120,7 +1305,7 @@ export const EMPLOYEES_CSS = `
   justify-content: space-between;
   gap: 12px;
   padding: 18px 20px;
-  border-bottom: 1px solid var(--dsw-alias-border-l1);
+  border-bottom: 1px solid color-mix(in srgb, var(--dsw-alias-label-primary) 10%, transparent);
   flex-shrink: 0;
 }
 
@@ -1139,15 +1324,86 @@ export const EMPLOYEES_CSS = `
   justify-content: space-between;
   gap: 10px;
   padding: 14px 20px;
-  border-top: 1px solid var(--dsw-alias-border-l1);
+  border-top: 1px solid color-mix(in srgb, var(--dsw-alias-label-primary) 10%, transparent);
   flex-shrink: 0;
 }
 
-/* ── Windows Titlebar Avoidance (A-2) ── */
-[data-windows-titlebar] .emp-drawer-backdrop,
-[data-windows-titlebar] .emp-modal-backdrop,
-[data-windows-titlebar] .yunEmpOverlay {
-  padding-top: var(--dsh-windows-titlebar-height);
+/* ── Window chrome safe area for fixed overlays ────────────────────────────
+   Drawers, modals and the toast are viewport-anchored, so they do not inherit
+   the frame's caption padding the way in-flow content does. Each one subtracts
+   the native chrome itself: the Windows caption (─ □ ×) comes from
+   --dsh-windows-titlebar-height, the macOS top strip from
+   --dsh-frame-top-clearance. Both are published by the shell; the web build
+   publishes neither, so the fallbacks keep the old flush geometry there. */
+.emp-drawer-backdrop {
+  box-sizing: border-box;
+  padding-top: var(--yun-overlay-top, 0px);
+}
+
+.emp-modal-backdrop,
+.yunEmpOverlay {
+  box-sizing: border-box;
+  padding-top: calc(20px + var(--yun-overlay-top, 0px));
+}
+
+html[data-windows-titlebar] .emp-drawer-backdrop,
+html[data-windows-titlebar] .emp-modal-backdrop,
+html[data-windows-titlebar] .yunEmpOverlay {
+  --yun-overlay-top: var(--dsh-windows-titlebar-height, 40px);
+}
+
+html[data-platform='darwin'] .emp-drawer-backdrop,
+html[data-platform='darwin'] .emp-modal-backdrop,
+html[data-platform='darwin'] .yunEmpOverlay {
+  --yun-overlay-top: var(--dsh-frame-top-clearance, 48px);
+}
+
+/* A modal capped at 86vh would poke back into the band it just cleared, so its
+   own cap comes down by the same inset (the variable inherits from the mask). */
+.emp-modal,
+.yunEmpModal {
+  max-height: calc(86vh - var(--yun-overlay-top, 0px));
+}
+
+/* The toast is the one floating surface with no backdrop: offset it by the same
+   chrome so its corner never sits on the caption buttons or the traffic lights. */
+html[data-windows-titlebar] .emp-toast {
+  top: calc(18px + var(--dsh-windows-titlebar-height, 40px));
+}
+
+html[data-platform='darwin'] .emp-toast {
+  top: calc(18px + var(--dsh-frame-top-clearance, 48px));
+}
+
+/* Fullscreen hides both native chrome rows (preload mirrors the state onto
+   html[data-fullscreen]), so the reserved band goes back to zero. */
+html[data-fullscreen] :is(.emp-drawer-backdrop, .emp-modal-backdrop, .yunEmpOverlay) {
+  --yun-overlay-top: 0px;
+}
+
+html[data-fullscreen] .emp-toast {
+  top: 18px;
+}
+
+/* The update dialog belongs to entries.tsx / styles.ts, but it is the same
+   bundle and all three stylesheets ride the same document head, so its inset is
+   published from here instead of leaving a second copy of the block behind.
+   Without it the fixed inset:0 backdrop paints over the Windows caption
+   buttons and over the macOS traffic lights — the leftover of the previous
+   round, where only the drawers and the connector dialog were lifted. */
+html[data-windows-titlebar] .yw-updateBackdrop {
+  --yun-overlay-top: var(--dsh-windows-titlebar-height, 40px);
+  padding-top: calc(24px + var(--yun-overlay-top, 0px));
+}
+
+html[data-platform='darwin'] .yw-updateBackdrop {
+  --yun-overlay-top: var(--dsh-frame-top-clearance, 48px);
+  padding-top: calc(24px + var(--yun-overlay-top, 0px));
+}
+
+html[data-fullscreen] .yw-updateBackdrop {
+  --yun-overlay-top: 0px;
+  padding-top: 24px;
 }
 
 /* ── Resources View (B-1) ── */
@@ -1165,7 +1421,7 @@ export const EMPLOYEES_CSS = `
   padding: 14px 16px;
   text-align: left;
   cursor: pointer;
-  transition: border-color 140ms ease, background 140ms ease;
+  transition: border-color var(--ds-transition-duration) var(--ds-ease-in-out), background var(--ds-transition-duration) var(--ds-ease-in-out);
 }
 
 .emp-res-card:hover {
@@ -1276,7 +1532,7 @@ export const EMPLOYEES_CSS = `
   text-align: left;
   font: inherit;
   color: inherit;
-  transition: border-color 0.15s ease, background 0.15s ease;
+  transition: border-color var(--ds-transition-duration) var(--ds-ease-in-out), background var(--ds-transition-duration) var(--ds-ease-in-out);
 }
 
 .emp-sec-card:hover {
@@ -1360,7 +1616,7 @@ export const EMPLOYEES_CSS = `
   gap: 10px;
   padding: 9px 12px;
   border: none;
-  border-bottom: 1px solid var(--dsw-alias-border-l1);
+  border-bottom: 1px solid color-mix(in srgb, var(--dsw-alias-label-primary) 10%, transparent);
   background: var(--dsw-alias-bg-layer-1);
   cursor: pointer;
   text-align: left;
@@ -1584,7 +1840,7 @@ export const EMPLOYEES_CSS = `
   font-size: 11.5px;
   font-weight: 500;
   padding: 4px 9px;
-  border-radius: 5px;
+  border-radius: 4px;
   cursor: pointer;
   white-space: nowrap;
 }
@@ -1654,7 +1910,7 @@ export const EMPLOYEES_CSS = `
   cursor: pointer;
   padding: 0;
   flex-shrink: 0;
-  transition: background 0.16s ease, border-color 0.16s ease;
+  transition: background var(--ds-transition-duration) var(--ds-ease-in-out), border-color var(--ds-transition-duration) var(--ds-ease-in-out);
 }
 
 .emp-switch.on {
@@ -1675,12 +1931,1810 @@ export const EMPLOYEES_CSS = `
   height: 16px;
   border-radius: 999px;
   background: var(--dsw-alias-label-secondary);
-  transition: transform 0.16s ease, background 0.16s ease;
+  transition: transform var(--ds-transition-duration) var(--ds-ease-in-out), background var(--ds-transition-duration) var(--ds-ease-in-out);
 }
 
 .emp-switch.on .emp-switch-dot {
   transform: translateX(16px);
   background: var(--dsw-alias-label-primary-foreground);
+}
+/* ── Role Avatars, Watermarks & Semantic Icon Badges ── */
+.emp-role-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  flex-shrink: 0;
+  overflow: hidden;
+  padding: 2px;
+}
+
+.emp-role-avatar-sm {
+  width: 24px;
+  height: 24px;
+}
+
+.emp-role-avatar-md {
+  width: 44px;
+  height: 44px;
+}
+
+.emp-role-avatar-lg {
+  width: 56px;
+  height: 56px;
+}
+
+.emp-role-watermark {
+  position: absolute;
+  right: 12px;
+  top: 4px;
+  opacity: 0.14;
+  color: var(--dsw-alias-label-secondary);
+  pointer-events: none;
+}
+
+.emp-icon-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  flex-shrink: 0;
+}
+
+.emp-icon-badge-sm {
+  width: 28px;
+  height: 28px;
+}
+
+.emp-icon-badge-md {
+  width: 36px;
+  height: 36px;
+}
+
+/* ── Recruitment Market 3-Column Vertical Cards ── */
+.emp-market-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 16px;
+}
+
+.emp-market-hero-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 10px;
+  min-height: 236px;
+  padding: 24px 18px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 6%, var(--dsw-alias-bg-layer-1));
+  border: 1px dashed var(--dsw-alias-border-l2);
+  cursor: pointer;
+  transition: border-color var(--ds-transition-duration) var(--ds-ease-in-out), background var(--ds-transition-duration) var(--ds-ease-in-out);
+}
+
+.emp-market-hero-card:hover {
+  border-color: var(--dsw-alias-brand-primary);
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 10%, var(--dsw-alias-bg-layer-1));
+}
+
+.emp-market-hero-card:focus-visible {
+  border-color: var(--dsw-alias-brand-primary);
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 10%, var(--dsw-alias-bg-layer-1));
+  outline: 2px solid var(--dsw-focus-ring-color);
+  outline-offset: 2px;
+}
+
+.emp-market-hero-badge {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+}
+
+.emp-market-hero-title {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+
+.emp-market-hero-desc {
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--dsw-alias-label-secondary);
+  max-width: 220px;
+}
+
+.emp-market-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-height: 236px;
+  border-radius: 12px;
+  background: var(--dsw-alias-bg-layer-1);
+  border: 1px solid var(--dsw-alias-border-l1);
+  overflow: hidden;
+  cursor: pointer;
+  transition: border-color var(--ds-transition-duration) var(--ds-ease-in-out);
+}
+
+.emp-market-card:hover,
+.emp-market-card:focus-within {
+  border-color: var(--dsw-alias-border-l2);
+}
+
+.emp-market-banner {
+  position: relative;
+  height: 68px;
+  background: color-mix(in srgb, var(--dsw-alias-bg-module-platform) 65%, var(--dsw-alias-bg-base));
+  border-bottom: 1px solid var(--dsw-alias-border-l1);
+  flex-shrink: 0;
+}
+
+.emp-market-avatar-wrap {
+  position: absolute;
+  left: 16px;
+  bottom: -24px;
+  border-radius: 999px;
+  border: 2px solid var(--dsw-alias-bg-layer-1);
+  background: var(--dsw-alias-bg-layer-1);
+  display: inline-flex;
+}
+
+.emp-market-body {
+  padding: 32px 16px 10px;
+  flex: 1;
+}
+
+.emp-market-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+
+.emp-market-summary {
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--dsw-alias-label-secondary);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.emp-market-foot {
+  position: relative;
+  padding: 8px 16px 14px;
+}
+
+.emp-market-hover-bar {
+  position: absolute;
+  inset: 0;
+  padding: 8px 16px 12px;
+  background: var(--dsw-alias-bg-layer-1);
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--ds-transition-duration) var(--ds-ease-in-out);
+}
+
+.emp-market-card:hover .emp-market-hover-bar,
+.emp-market-card:focus-within .emp-market-hover-bar {
+  opacity: 1;
+  pointer-events: auto;
+}
+.emp-role-avatar-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 999px;
+  display: block;
+}
+
+/* ── 3-Column Independent Employee Workspace ── */
+.emp-ws-shell {
+  display: flex;
+  height: 100%;
+  min-height: 560px;
+  margin: -28px -32px -40px;
+  overflow: hidden;
+}
+
+.emp-ws-sidebar {
+  width: 240px;
+  flex-shrink: 0;
+  border-right: 1px solid color-mix(in srgb, var(--dsw-alias-label-primary) 10%, transparent);
+  background: var(--dsw-alias-bg-module-platform);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 10px;
+  overflow: hidden;
+}
+
+.emp-ws-sidebar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.emp-ws-task-list {
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.emp-ws-task-item {
+  width: 100%;
+  text-align: left;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  padding: 8px 10px;
+  cursor: pointer;
+  color: var(--dsw-alias-label-primary);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.emp-ws-task-item:hover {
+  background: color-mix(in srgb, var(--dsw-alias-bg-layer-2) 70%, transparent);
+}
+
+.emp-ws-task-item.active {
+  background: var(--dsw-alias-bg-layer-1);
+  border-color: var(--dsw-alias-border-l2);
+}
+
+.emp-ws-task-title {
+  font-size: 12px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.emp-ws-task-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.emp-ws-chat {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--dsw-alias-bg-base);
+  overflow: hidden;
+}
+
+.emp-ws-chat-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 20px;
+  border-bottom: 1px solid color-mix(in srgb, var(--dsw-alias-label-primary) 10%, transparent);
+  flex-shrink: 0;
+}
+
+.emp-ws-chat-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 20px 24px;
+}
+
+.emp-ws-welcome {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  min-height: 100%;
+  padding: 24px 12px;
+}
+
+.emp-ws-starter-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 10px;
+  width: 100%;
+  max-width: 720px;
+  margin-top: 20px;
+}
+
+.emp-ws-starter-card {
+  text-align: left;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-primary);
+  font-size: 12px;
+  line-height: 1.5;
+  cursor: pointer;
+}
+
+.emp-ws-starter-card:hover {
+  border-color: var(--dsw-alias-brand-primary);
+}
+
+.emp-ws-messages {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.emp-ws-msg {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.emp-ws-msg.user {
+  justify-content: flex-end;
+}
+
+.emp-ws-bubble {
+  max-width: 78%;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: var(--dsw-alias-bg-layer-1);
+  border: 1px solid var(--dsw-alias-border-l1);
+  font-size: 13px;
+}
+
+.emp-ws-msg.user .emp-ws-bubble {
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 12%, var(--dsw-alias-bg-layer-1));
+  border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 26%, transparent);
+}
+
+.emp-ws-chat-composer {
+  padding: 12px 16px;
+  margin: 0 20px 16px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 12px;
+  background: var(--dsw-alias-bg-layer-1);
+  flex-shrink: 0;
+}
+
+.emp-question-card {
+  padding: 14px 16px;
+  border-radius: 10px;
+  background: var(--dsw-alias-bg-layer-1);
+  border: 1px solid var(--dsw-alias-brand-primary);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.emp-pill-btn {
+  cursor: pointer;
+}
+
+.emp-pill-btn:hover {
+  border-color: var(--dsw-alias-border-l4);
+  color: var(--dsw-alias-label-primary);
+}
+
+.emp-popover-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.emp-popover {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 0;
+  z-index: 200;
+  min-width: 220px;
+  max-height: 280px;
+  overflow-y: auto;
+  padding: 10px;
+  border-radius: 10px;
+  background: var(--dsw-alias-bg-layer-1);
+  border: 1px solid var(--dsw-alias-border-l2);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  box-shadow: 0 6px 16px color-mix(in srgb, var(--dsw-alias-bg-mask-3) 55%, transparent),
+    0 2px 6px color-mix(in srgb, var(--dsw-alias-bg-mask-3) 40%, transparent);
+}
+
+.emp-popover-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-secondary);
+  padding: 2px 4px;
+}
+
+.emp-popover-item {
+  width: 100%;
+  text-align: left;
+  padding: 6px 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.emp-popover-item:hover {
+  background: var(--dsw-alias-bg-layer-2);
+}
+
+.emp-popover-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--dsw-alias-label-primary);
+  cursor: pointer;
+}
+
+.emp-popover-check:hover {
+  background: var(--dsw-alias-bg-layer-2);
+}
+
+.emp-send-circle {
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  border: none;
+  background: var(--dsw-alias-brand-primary);
+  color: var(--dsw-alias-label-primary-foreground);
+  font-size: 15px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.emp-send-circle:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* ── Folder browser (cwd picker) ────────────────────────────────────────────
+   Class contract for the directory picker that reads
+   GET /api/yunwork/employees/fs-browse and POST .../fs-browse/mkdir. Same
+   geometry as the rest of the panel — 28px rows, 4px corners, 13px labels,
+   10% hairlines, 12px shell — so the picker does not look like a foreign
+   widget. Markup lives in the client components; nothing here is stateful. */
+.emp-fsb {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 0;
+  z-index: 220;
+  width: 340px;
+  max-width: min(340px, calc(100vw - 48px));
+  max-height: 340px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: var(--dsw-radius-md, 12px);
+  border: 1px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-primary);
+  box-shadow: 0 12px 32px color-mix(in srgb, var(--dsw-alias-bg-mask-3) 22%, transparent),
+    0 2px 6px color-mix(in srgb, var(--dsw-alias-bg-mask-3) 13%, transparent);
+}
+
+.emp-fsb-head {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-bottom: 1px solid color-mix(in srgb, var(--dsw-alias-label-primary) 10%, transparent);
+  flex-shrink: 0;
+}
+
+.emp-fsb-crumbs {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.emp-fsb-crumb {
+  max-width: 120px;
+  height: 20px;
+  padding: 0 5px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
+  line-height: 20px;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: background var(--ds-transition-duration) var(--ds-ease-in-out);
+}
+
+.emp-fsb-crumb:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.emp-fsb-crumb.is-current {
+  color: var(--dsw-alias-label-primary);
+  font-weight: 600;
+}
+
+/* The separator is drawn between crumbs only, so the first one never carries a
+   leading slash. */
+.emp-fsb-crumb + .emp-fsb-crumb::before {
+  content: '/';
+  margin-right: 5px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.emp-fsb-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.emp-fsb-search {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 4px;
+  background: var(--dsw-specific-input-major, var(--dsw-alias-bg-layer-2));
+  color: var(--dsw-alias-label-primary);
+  font-size: 12px;
+}
+
+.emp-fsb-search::placeholder {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.emp-fsb-search:focus {
+  border-color: var(--dsw-alias-brand-primary, var(--dsw-alias-border-l3));
+}
+
+/* A refused path marks the field it was typed into and nothing else; the
+   message itself is the .emp-fsb-error row under the toolbar. Pairs with the
+   aria-invalid the markup sets, so the visual and the announcement agree. */
+.emp-fsb-search.is-error {
+  border-color: var(--dsw-alias-state-error-primary);
+}
+
+/* Both picker fields used to carry 'outline: none', which left a Tab user with
+   no focus indicator at all — strictly worse than an indicator clipped at the
+   panel edge. The ring reads the harness token rather than a literal colour so
+   it keeps following the app-wide input-modality rule in ui-theme focus.css. */
+.emp-fsb-search:focus-visible,
+.emp-fsb-mkdir input:focus-visible {
+  outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 1px;
+}
+
+.emp-fsb-hosts {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.emp-fsb-host {
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: background var(--ds-transition-duration) var(--ds-ease-in-out);
+}
+
+.emp-fsb-host:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.emp-fsb-list {
+  flex: 1;
+  min-height: 120px;
+  overflow-y: auto;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+/* The list is the keyboard focus holder (rows are tabIndex -1 and reached via
+   aria-activedescendant), so it needs a ring that survives the panel. The
+   harness ring is drawn outside the border box, and .emp-fsb clips at its own
+   edge — pulling the ring inward keeps all four sides visible. */
+.emp-fsb-list:focus-visible {
+  outline-offset: -1px;
+}
+
+.emp-fsb-row {
+  width: 100%;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--ds-transition-duration) var(--ds-ease-in-out);
+}
+
+.emp-fsb-row:hover,
+.emp-fsb-row.is-active {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.emp-fsb-row-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.emp-fsb-row-tag {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.emp-fsb-empty,
+.emp-fsb-loading {
+  padding: 24px 12px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+/* One row: the host sentence plus its retry button. The flex wrap is load
+   bearing, not cosmetic — a long host error and the button together exceed the
+   panel width, and without wrapping they would spill past .emp-fsb and be
+   clipped by its overflow: hidden. */
+.emp-fsb-error {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 10px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.emp-fsb-foot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border-top: 1px solid color-mix(in srgb, var(--dsw-alias-label-primary) 10%, transparent);
+  flex-shrink: 0;
+}
+
+.emp-fsb-path {
+  flex: 1;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--dsw-alias-label-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.emp-fsb-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+/* New-folder row: the name field plus 创建/取消, sized to the same 24px as the
+   small buttons so it can sit inside the footer without growing it. */
+.emp-fsb-mkdir {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-top: 1px solid color-mix(in srgb, var(--dsw-alias-label-primary) 10%, transparent);
+  flex-shrink: 0;
+}
+
+.emp-fsb-mkdir input {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 4px;
+  background: var(--dsw-specific-input-major, var(--dsw-alias-bg-layer-2));
+  color: var(--dsw-alias-label-primary);
+  font-size: 12px;
+}
+
+/* 409 exists: the same border the dialog uses for a blocking field error, so
+   "换个名字" reads as a field problem, not as a failed request. */
+.emp-fsb-mkdir.is-error input {
+  border-color: var(--dsw-alias-state-error-primary);
+}
+
+.emp-fsb-truncated {
+  padding: 4px 10px 8px;
+  font-size: 11px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+/* ── Markdown body of an assistant message ──────────────────────────────────
+   Only the constructs the parser emits: headings three levels deep, paragraphs,
+   both list styles, one inline-code chip and the fenced block. Everything is
+   pulled tight, because a bubble is already a box inside a box. */
+.emp-md {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13px;
+  line-height: 1.65;
+  word-break: break-word;
+}
+
+.emp-md-p {
+  margin: 0;
+}
+
+.emp-md-heading {
+  margin: 2px 0 0;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--dsw-alias-label-primary);
+}
+
+.emp-md-h1 {
+  font-size: 15px;
+}
+
+.emp-md-h2 {
+  font-size: 14px;
+}
+
+.emp-md-h3 {
+  font-size: 13px;
+}
+
+.emp-md-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.emp-md-li {
+  margin: 0;
+}
+
+.emp-md-strong {
+  font-weight: 600;
+}
+
+.emp-md-inline-code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 8%, transparent);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+}
+
+.emp-md-code-block {
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--dsw-alias-bg-layer-2);
+}
+
+.emp-md-code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 3px 8px;
+  border-bottom: 1px solid color-mix(in srgb, var(--dsw-alias-label-primary) 10%, transparent);
+}
+
+.emp-md-code-lang {
+  font-size: 11px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.emp-md-code-copy {
+  border: 0;
+  border-radius: 4px;
+  padding: 1px 6px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px;
+  cursor: pointer;
+  transition: background var(--ds-transition-duration) var(--ds-ease-in-out);
+}
+
+.emp-md-code-copy:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.emp-md-pre {
+  margin: 0;
+  padding: 10px 12px;
+  overflow-x: auto;
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.emp-md-pre code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+/* ── Message footer: copy, retry, duration, time ─────────────────────────── */
+.emp-ws-user-text {
+  white-space: pre-wrap;
+  word-break: break-word;
+  line-height: 1.6;
+}
+
+.emp-msg-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.emp-msg-action {
+  border: 0;
+  border-radius: 4px;
+  padding: 1px 5px;
+  background: transparent;
+  color: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  transition: background var(--ds-transition-duration) var(--ds-ease-in-out);
+}
+
+.emp-msg-action:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.emp-msg-duration {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.emp-msg-time {
+  margin-left: auto;
+}
+
+/* ── Model picker ─────────────────────────────────────────────────────────── */
+.emp-model {
+  position: relative;
+}
+
+.emp-model-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  max-width: 220px;
+  padding: 0 10px;
+  border-radius: 4px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-label-primary);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background var(--ds-transition-duration) var(--ds-ease-in-out);
+}
+
+.emp-model-trigger:hover:not(:disabled) {
+  background: var(--dsw-alias-bg-layer-3);
+}
+
+.emp-model-trigger:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.emp-model-trigger-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.emp-model-provider {
+  flex-shrink: 0;
+  font-size: 10.5px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.emp-model-caret {
+  flex-shrink: 0;
+  font-size: 9px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.emp-model-panel {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 6px);
+  z-index: 240;
+  width: 280px;
+  max-height: 300px;
+  overflow-y: auto;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-md, 12px);
+  background: var(--dsw-alias-bg-layer-1);
+  box-shadow: 0 12px 32px color-mix(in srgb, var(--dsw-alias-bg-mask-3) 22%, transparent),
+    0 2px 6px color-mix(in srgb, var(--dsw-alias-bg-mask-3) 13%, transparent);
+}
+
+.emp-model-search {
+  height: 26px;
+  padding: 0 8px;
+  margin-bottom: 4px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 4px;
+  background: var(--dsw-specific-input-major, var(--dsw-alias-bg-layer-2));
+  color: var(--dsw-alias-label-primary);
+  font-size: 12px;
+}
+
+.emp-model-search:focus {
+  border-color: var(--dsw-alias-brand-primary);
+}
+
+.emp-model-group {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.emp-model-group-head {
+  padding: 4px 8px 2px;
+  font-size: 10.5px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.emp-model-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.emp-model-item.is-active {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.emp-model-item.is-picked {
+  font-weight: 600;
+}
+
+.emp-model-item-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.emp-model-item-id {
+  flex-shrink: 0;
+  font-size: 10.5px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.emp-model-hint {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.emp-model-hint-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* ── Composer & welcome additions ────────────────────────────────────────── */
+/* A disabled control may not surface its own tooltip, so the reason is carried
+   by a wrapper the pointer can still reach. */
+.emp-tip-wrap {
+  display: inline-flex;
+}
+
+.emp-send-circle-stop {
+  background: var(--dsw-alias-state-error-primary);
+  font-size: 11px;
+}
+
+.emp-ws-search {
+  width: 100%;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 4px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-primary);
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+.emp-ws-search:focus {
+  border-color: var(--dsw-alias-brand-primary);
+}
+
+/* Same defect class as the picker fields: both search boxes suppressed the
+   outline without painting a replacement, so a Tab user had no way to see
+   where focus was. Removing the suppression lets the harness rule apply; this
+   declaration only adds the offset the two boxes need to stay off their
+   neighbours' edges. */
+.emp-model-search:focus-visible,
+.emp-ws-search:focus-visible {
+  outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 1px;
+}
+
+.emp-role-avatar-xl {
+  width: 72px;
+  height: 72px;
+}
+
+.emp-ws-welcome-title {
+  margin: 14px 0 6px;
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+
+.emp-ws-welcome-sub {
+  margin: 0;
+  max-width: 460px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--dsw-alias-label-secondary);
+}
+
+/* ── Inline approval card ────────────────────────────────────────────────────
+   The shared .yunEmpApprovalBox is a one-line row; this card carries four
+   stacked lines (verdict, reason, rule, remediation), so it stacks. */
+.emp-approval-card {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.emp-approval-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+
+.emp-approval-summary {
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--dsw-alias-label-primary);
+}
+
+.emp-approval-rule,
+.emp-approval-fix {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.emp-approval-label {
+  flex-shrink: 0;
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+
+.emp-approval-fix {
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 10%, transparent);
+  color: var(--dsw-alias-label-primary);
+}
+/* ── Visual Refinement: Composer, Lightweight Pills & Wide Directory Dialog ── */
+.emp-ws-chat-composer {
+  border-radius: 16px;
+  padding: 14px 16px 12px;
+}
+
+.emp-ws-chat-composer .emp-dispatch-textarea {
+  resize: none;
+}
+
+.emp-composer-pill {
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: none;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.emp-composer-pill:hover:not(:disabled),
+.emp-composer-pill[aria-expanded='true'] {
+  background: color-mix(in srgb, var(--dsw-alias-bg-layer-2) 75%, transparent);
+  color: var(--dsw-alias-label-primary);
+}
+
+.emp-composer-pill:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.emp-model-trigger {
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: none;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.emp-model-trigger:hover:not(:disabled),
+.emp-model-trigger[aria-expanded='true'] {
+  background: color-mix(in srgb, var(--dsw-alias-bg-layer-2) 75%, transparent);
+  color: var(--dsw-alias-label-primary);
+}
+
+.emp-send-circle {
+  width: 32px;
+  height: 32px;
+}
+
+.emp-fsb-dialog {
+  width: min(620px, calc(100vw - 48px));
+  max-width: min(620px, calc(100vw - 48px));
+  height: min(540px, calc(100vh - 96px));
+  border-radius: 16px;
+  padding: 20px 24px;
+}
+
+.emp-fsb-row {
+  min-height: 36px;
+  padding: 0 12px;
+}
+
+.emp-fsb-symlink {
+  font-size: 11px;
+  opacity: 0.55;
+}
+/* ==================== Batch 2: ResourcesView & RecruitmentMarket 1:1 ==================== */
+.emp-res-seg-nav {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+  padding: 4px;
+  border-radius: 10px;
+  background: var(--dsw-alias-bg-module-platform);
+  border: 1px solid var(--dsw-alias-border-l1);
+  margin-bottom: 16px;
+  overflow-x: auto;
+}
+
+.emp-res-seg-item {
+  flex: 1 1 0;
+  min-width: 112px;
+  height: 82px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: space-between;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.emp-res-seg-item:hover {
+  color: var(--dsw-alias-label-primary);
+  background: color-mix(in srgb, var(--dsw-alias-bg-base) 55%, transparent);
+}
+
+.emp-res-seg-item.active {
+  background: var(--dsw-alias-bg-base);
+  border-color: color-mix(in srgb, var(--dsw-alias-label-primary) 12%, transparent);
+  color: var(--dsw-alias-label-primary);
+}
+
+.emp-res-seg-item:focus-visible {
+  outline: 2px solid var(--dsw-focus-ring-color);
+  outline-offset: 2px;
+}
+
+.emp-res-seg-label {
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 18px;
+}
+
+.emp-res-seg-count {
+  font-size: 12px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+  color: var(--dsw-alias-label-caption);
+}
+
+.emp-res-split {
+  display: grid;
+  grid-template-columns: 200px minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.emp-res-sidebar {
+  width: 200px;
+  flex-shrink: 0;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px;
+  border-radius: 8px;
+  background: var(--dsw-alias-bg-module-platform);
+  border: 1px solid var(--dsw-alias-border-l1);
+}
+
+.emp-res-cat-row {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12.5px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.emp-res-cat-row:hover {
+  background: var(--dsw-alias-bg-overlay);
+  color: var(--dsw-alias-label-primary);
+}
+
+.emp-res-cat-row.active {
+  background: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-primary);
+  font-weight: 500;
+}
+
+.emp-res-cat-count {
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--dsw-alias-label-caption);
+}
+
+.emp-res-main {
+  min-width: 0;
+}
+
+.emp-res-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(288px, 1fr));
+  gap: 12px;
+}
+
+.emp-empty-4part {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 40px 24px;
+  border-radius: 10px;
+  border: 1px dashed var(--dsw-alias-border-l2);
+  color: var(--dsw-alias-label-secondary);
+  gap: 8px;
+}
+
+.emp-empty-4part-title {
+  font-size: 16px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+}
+
+.emp-empty-4part-desc {
+  font-size: 12px;
+  line-height: 18px;
+  max-width: 360px;
+  margin-bottom: 6px;
+}
+
+.emp-market-breadcrumb {
+  font-size: 12px;
+  color: var(--dsw-alias-label-caption);
+  margin-bottom: 4px;
+}
+
+.emp-market-filter-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+}
+
+.emp-market-search {
+  width: 240px;
+  max-width: 100%;
+}
+
+.emp-drawer-mode-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.emp-drawer-mode-label {
+  font-size: 11.5px;
+  color: var(--dsw-alias-label-caption);
+  margin-bottom: 4px;
+}
+
+.emp-drawer-mode-val {
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--dsw-alias-label-primary);
+}
+
+.emp-drawer-tool-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.emp-drawer-tool-card {
+  min-height: 40px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  background: var(--dsw-alias-bg-module-platform);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+}
+
+.emp-drawer-tool-title {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.emp-drawer-tool-status {
+  font-size: 11px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.emp-drawer-redlines {
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  background: var(--dsw-alias-bg-module-platform);
+}
+/* ==================== Batch 3: Board Lanes, Table, TaskDetail, CronField ==================== */
+.emp-seg-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--dsw-alias-bg-module-platform);
+  border: 1px solid var(--dsw-alias-border-l1);
+}
+
+.emp-seg-switch-btn {
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.emp-seg-switch-btn.active {
+  background: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-primary);
+}
+
+.emp-seg-switch-btn:focus-visible {
+  outline: 2px solid var(--dsw-focus-ring-color);
+  outline-offset: 1px;
+}
+
+.emp-board-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.emp-board-stat-card {
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: var(--dsw-alias-bg-module-platform);
+  border: 1px solid var(--dsw-alias-border-l1);
+}
+
+.emp-board-stat-label {
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary);
+  margin-bottom: 4px;
+}
+
+.emp-board-stat-val {
+  font-size: 20px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--dsw-alias-label-primary);
+}
+
+.emp-board-filters {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.emp-board-search {
+  flex: 1 1 200px;
+  min-width: 180px;
+}
+
+.emp-board-select {
+  width: auto;
+  min-width: 112px;
+}
+
+.emp-board-lanes {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(210px, 1fr));
+  gap: 10px;
+  overflow-x: auto;
+  padding-bottom: 6px;
+}
+
+.emp-board-lane {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 8px;
+  background: var(--dsw-alias-bg-module-platform);
+  border: 1px solid var(--dsw-alias-border-l1);
+  min-height: 220px;
+}
+
+.emp-board-lane.dragging {
+  border-color: var(--dsw-alias-brand-primary);
+}
+
+.emp-board-lane-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: grab;
+  user-select: none;
+}
+
+.emp-board-lane-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+
+.emp-board-lane-count {
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--dsw-alias-label-caption);
+}
+
+.emp-board-lane-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.emp-board-lane-empty {
+  font-size: 12px;
+  color: var(--dsw-alias-label-caption);
+  text-align: center;
+  padding: 20px 8px;
+}
+
+.emp-board-card {
+  width: 100%;
+  text-align: left;
+  padding: 10px;
+  border-radius: 6px;
+  background: var(--dsw-alias-bg-base);
+  border: 1px solid var(--dsw-alias-border-l1);
+  color: var(--dsw-alias-label-primary);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.emp-board-card:hover {
+  border-color: var(--dsw-alias-border-l2);
+}
+
+.emp-board-card:focus-visible {
+  outline: 2px solid var(--dsw-focus-ring-color);
+  outline-offset: 1px;
+}
+
+.emp-board-card-title {
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.4;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.emp-board-card-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.emp-board-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  border-radius: 8px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  background: var(--dsw-alias-bg-base);
+}
+
+.emp-board-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+
+.emp-board-table th,
+.emp-board-table td {
+  padding: 10px 12px;
+  text-align: left;
+  border-bottom: 1px solid var(--dsw-alias-border-l1);
+}
+
+.emp-board-table th {
+  font-weight: 500;
+  color: var(--dsw-alias-label-secondary);
+  background: var(--dsw-alias-bg-module-platform);
+}
+
+.emp-board-table-row {
+  cursor: pointer;
+}
+
+.emp-board-table-row:hover {
+  background: var(--dsw-alias-bg-overlay);
+}
+
+.emp-board-table-title {
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.emp-board-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.emp-board-page-info {
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.emp-detail-section {
+  margin-top: 18px;
+}
+
+.emp-detail-section-title {
+  font-size: 14px;
+  font-weight: 600;
+  margin: 0 0 8px 0;
+  color: var(--dsw-alias-label-primary);
+}
+
+.emp-detail-kv-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 10px;
+}
+
+.emp-cron-field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.emp-cron-presets {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.emp-cron-preview {
+  font-size: 11.5px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.emp-code-block {
+  margin: 0;
+  padding: 10px;
+  border-radius: 6px;
+  background: var(--dsw-alias-bg-base);
+  border: 1px solid var(--dsw-alias-border-l1);
+  font-size: 12px;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+/* ==================== Batch 4: Memory Diff & Profile ==================== */
+.emp-mem-diff-split {
+  display: grid;
+  grid-template-columns: 200px minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+
+.emp-mem-ver-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px;
+  border-radius: 8px;
+  background: var(--dsw-alias-bg-module-platform);
+  border: 1px solid var(--dsw-alias-border-l1);
+}
+
+.emp-mem-diff-pane {
+  min-width: 0;
+}
+
+.emp-mem-diff-lines {
+  border-radius: 8px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  background: var(--dsw-alias-bg-base);
+  overflow: hidden;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.emp-mem-diff-line {
+  display: flex;
+  gap: 8px;
+  padding: 2px 10px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.emp-mem-diff-line.add {
+  background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 14%, transparent);
+}
+
+.emp-mem-diff-line.del {
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 14%, transparent);
+}
+
+.emp-mem-diff-prefix {
+  width: 12px;
+  flex-shrink: 0;
+  color: var(--dsw-alias-label-caption);
+  user-select: none;
 }
 `
 

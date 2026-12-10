@@ -323,3 +323,179 @@ describe('V2-A Output Capture, Team SOP & V2-B Memory Proposals', () => {
     runtime.dispose()
   })
 })
+
+describe('parallel team runs', () => {
+  async function makeParallelRunner() {
+    const dir = makeTempDir()
+    const runtime = new DigitalEmployeeRuntime({ profileDir: dir })
+    const teamRegistry = new DigitalEmployeeTeamRegistry({ profileDir: dir })
+    const teamRunner = new DigitalEmployeeTeamRunner({
+      profileDir: dir,
+      teamRegistry,
+      employeeRuntime: runtime,
+    })
+    const created: string[] = []
+    let sid = 0
+    runtime.setSessionController({
+      create: async () => {
+        const sessionId = `sess-pl-${++sid}`
+        created.push(sessionId)
+        return { sessionId }
+      },
+      prompt: async () => ({ accepted: true }),
+    })
+    const completeAll = async (outcome: 'completed' | 'error' = 'completed') => {
+      await new Promise((r) => setTimeout(r, 40))
+      for (const sessionId of created.splice(0)) {
+        await runtime.onSessionEvent(
+          { id: sessionId },
+          { type: 'assistant/message', message: { content: `${sessionId} 产出` } },
+        )
+        await runtime.onSessionEvent(
+          { id: sessionId },
+          outcome === 'completed'
+            ? { type: 'turn/end', reason: { kind: 'completed' } }
+            : { type: 'turn/end', reason: { kind: 'error', error: new Error('步骤失败') } },
+        )
+      }
+    }
+    return { runtime, teamRegistry, teamRunner, created, completeAll }
+  }
+
+  it('fails the round when one parallel step fails, even though another succeeded', async () => {
+    const { runtime, teamRegistry, teamRunner, created, completeAll } = await makeParallelRunner()
+    const e1 = (await runtime.registry.save({ name: 'A', roleTitle: 'A' })).employee
+    const e2 = (await runtime.registry.save({ name: 'B', roleTitle: 'B' })).employee
+    const team = await teamRegistry.save({
+      name: '并行含失败',
+      mode: 'parallel',
+      steps: [
+        { employeeId: e1.id, roleLabel: '视角A', instructionTemplate: '{{goal}}' },
+        { employeeId: e2.id, roleLabel: '视角B', instructionTemplate: '{{goal}}' },
+      ],
+    })
+
+    const run = await teamRunner.triggerTeamRun({ teamId: team.id, goal: '并行' })
+    await new Promise((r) => setTimeout(r, 40))
+    const [first, second] = created.splice(0)
+    await runtime.onSessionEvent({ id: first! }, { type: 'assistant/message', message: { content: 'A的结论' } })
+    await runtime.onSessionEvent({ id: first! }, { type: 'turn/end', reason: { kind: 'completed' } })
+    await runtime.onSessionEvent({ id: second! }, { type: 'turn/end', reason: { kind: 'error', error: new Error('炸了') } })
+
+    const done = await teamRunner.waitForRun(run.id)
+    expect(done?.status).toBe('failed')
+    expect(done?.steps.map((s) => s.status)).toEqual(['succeeded', 'failed'])
+    expect(done?.finalOutput).toContain('A的结论')
+    void completeAll
+    teamRunner.dispose()
+    runtime.dispose()
+  })
+
+  it('marks a step that threw before settling as failed', async () => {
+    const { runtime, teamRegistry, teamRunner, completeAll } = await makeParallelRunner()
+    const e1 = (await runtime.registry.save({ name: 'A', roleTitle: 'A' })).employee
+    const team = await teamRegistry.save({
+      name: '并行含缺失成员',
+      mode: 'parallel',
+      steps: [
+        { employeeId: e1.id, roleLabel: '视角A', instructionTemplate: '{{goal}}' },
+        { employeeId: 'emp_missing', roleLabel: '视角B', instructionTemplate: '{{goal}}' },
+      ],
+    })
+
+    const run = await teamRunner.triggerTeamRun({ teamId: team.id, goal: '并行' })
+    await completeAll('completed')
+
+    const done = await teamRunner.waitForRun(run.id)
+    expect(done?.status).toBe('failed')
+    expect(done?.steps[1]?.status).toBe('failed')
+    expect(done?.steps[1]?.error).toContain('不存在')
+    teamRunner.dispose()
+    runtime.dispose()
+  })
+
+  it('waits for human confirmation on a parallel step before finishing', async () => {
+    const { runtime, teamRegistry, teamRunner, completeAll } = await makeParallelRunner()
+    const e1 = (await runtime.registry.save({ name: 'A', roleTitle: 'A' })).employee
+    const team = await teamRegistry.save({
+      name: '并行需确认',
+      mode: 'parallel',
+      steps: [
+        { employeeId: e1.id, roleLabel: '视角A', instructionTemplate: '{{goal}}' },
+        { employeeId: e1.id, roleLabel: '视角B', instructionTemplate: '{{goal}}', requireHumanConfirm: true },
+      ],
+    })
+
+    const run = await teamRunner.triggerTeamRun({ teamId: team.id, goal: '并行' })
+    await completeAll('completed')
+
+    let waiting = await teamRunner.getRun(run.id)
+    for (let i = 0; i < 40 && waiting?.status !== 'waiting_confirm'; i += 1) {
+      await new Promise((r) => setTimeout(r, 10))
+      waiting = await teamRunner.getRun(run.id)
+    }
+    expect(waiting?.status).toBe('waiting_confirm')
+
+    await teamRunner.confirmStep(run.id, 'approve', '确认通过')
+    const done = await teamRunner.waitForRun(run.id)
+    expect(done?.status).toBe('succeeded')
+    teamRunner.dispose()
+    runtime.dispose()
+  })
+})
+
+describe('team revision comparison', () => {
+  it('treats a changed leader, workspace or model override as a new revision', async () => {
+    const dir = makeTempDir()
+    const runtime = new DigitalEmployeeRuntime({ profileDir: dir })
+    const teamRegistry = new DigitalEmployeeTeamRegistry({ profileDir: dir })
+    const e1 = (await runtime.registry.save({ name: 'A', roleTitle: 'A' })).employee
+
+    const base = {
+      id: 'step_fixed',
+      employeeId: e1.id,
+      roleLabel: '视角A',
+      instructionTemplate: '{{goal}}',
+    }
+    const saved = await teamRegistry.save({
+      name: '比对团队',
+      mode: 'sequential',
+      steps: [{ ...base, isLeader: true, workspaceOverride: '/w1', modelOverride: 'm1' }],
+    })
+    expect(saved.revisions).toHaveLength(1)
+
+    const unchanged = await teamRegistry.save({
+      id: saved.id,
+      name: '比对团队',
+      mode: 'sequential',
+      steps: [{ ...base, isLeader: true, workspaceOverride: '/w1', modelOverride: 'm1' }],
+    })
+    expect(unchanged.revisions).toHaveLength(1)
+
+    const modelChanged = await teamRegistry.save({
+      id: saved.id,
+      name: '比对团队',
+      mode: 'sequential',
+      steps: [{ ...base, isLeader: true, workspaceOverride: '/w1', modelOverride: 'm2' }],
+    })
+    expect(modelChanged.revisions).toHaveLength(2)
+
+    const workspaceChanged = await teamRegistry.save({
+      id: saved.id,
+      name: '比对团队',
+      mode: 'sequential',
+      steps: [{ ...base, isLeader: true, workspaceOverride: '/w2', modelOverride: 'm2' }],
+    })
+    expect(workspaceChanged.revisions).toHaveLength(3)
+
+    const leaderChanged = await teamRegistry.save({
+      id: saved.id,
+      name: '比对团队',
+      mode: 'sequential',
+      steps: [{ ...base, isLeader: false, workspaceOverride: '/w2', modelOverride: 'm2' }],
+    })
+    expect(leaderChanged.revisions).toHaveLength(4)
+
+    runtime.dispose()
+  })
+})

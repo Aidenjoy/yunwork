@@ -42,6 +42,31 @@ const TaskDeliverySchema = z.object({
   deliveredAt: z.string().optional(),
 })
 
+const TaskStepRecordSchema = z.object({
+  id: z.string().min(1),
+  title: z.string(),
+  status: z.enum(['pending', 'running', 'completed', 'failed']),
+  startedAt: z.string().optional(),
+  finishedAt: z.string().optional(),
+  detail: z.string().optional(),
+})
+
+const TaskEventRecordSchema = z.object({
+  id: z.string().min(1),
+  time: z.string().min(1),
+  type: z.string().min(1),
+  message: z.string(),
+})
+
+const TaskChatMessageSchema = z.object({
+  id: z.string().min(1),
+  role: z.enum(['user', 'assistant']),
+  text: z.string(),
+  createdAt: z.string().min(1),
+  status: TaskStatusSchema.optional(),
+  error: z.string().optional(),
+})
+
 export const DigitalEmployeeTaskRunSchema: z.ZodType<DigitalEmployeeTaskRun> = z.object({
   id: z.string().min(1),
   employeeId: z.string().min(1),
@@ -59,6 +84,12 @@ export const DigitalEmployeeTaskRunSchema: z.ZodType<DigitalEmployeeTaskRun> = z
   teamRunId: z.string().optional(),
   teamStepId: z.string().optional(),
   error: z.string().optional(),
+  failureReason: z.string().optional(),
+  executionId: z.string().optional(),
+  cancelReason: z.string().optional(),
+  steps: z.array(TaskStepRecordSchema).optional(),
+  events: z.array(TaskEventRecordSchema).optional(),
+  messages: z.array(TaskChatMessageSchema).optional(),
   pendingApproval: DigitalEmployeeTaskApprovalSchema.optional(),
   approvalHistory: z.array(DigitalEmployeeTaskApprovalSchema),
   delivery: TaskDeliverySchema.optional(),
@@ -73,6 +104,7 @@ export interface TaskListFilter {
   readonly employeeId?: string
   readonly status?: DigitalEmployeeTaskStatus
   readonly triggerType?: DigitalEmployeeTriggerType
+  readonly triggerId?: string
   readonly limit?: number
 }
 
@@ -123,6 +155,9 @@ export class EmployeeTaskStore {
     }
     if (filter.triggerType) {
       filtered = filtered.filter((item) => item.triggerType === filter.triggerType)
+    }
+    if (filter.triggerId) {
+      filtered = filtered.filter((item) => item.triggerId === filter.triggerId)
     }
     if (filter.limit !== undefined && filter.limit > 0) {
       filtered = filtered.slice(0, filter.limit)
@@ -193,6 +228,7 @@ export class EmployeeTaskStore {
             ...item,
             status: 'failed',
             error: STALE_RECOVERY_MESSAGE,
+            failureReason: 'host_restarted',
             pendingApproval: undefined,
             finishedAt: timestamp,
           }

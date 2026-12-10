@@ -115,6 +115,12 @@ export const YUNWORK_ROUTES = {
   employeeTeamImport: '/api/yunwork/employee-teams/import',
   /** GET: read one digital employee's security configuration. */
   employeeSecurity: '/api/yunwork/employees/security',
+  /** GET: chronologically ordered messages for an employee session or task. */
+  employeeSessionMessages: '/api/yunwork/employees/session-messages',
+  /** POST: answer or skip a pending user-question for an interactive employee task. */
+  employeeAnswerQuestion: '/api/yunwork/employees/answer-question',
+  /** GET: available models and default model for employee chat. */
+  employeeModels: '/api/yunwork/employees/models',
   /** POST: save one digital employee's security configuration. */
   employeeSecuritySave: '/api/yunwork/employees/security/save',
   /** GET: the tool catalogue and the built-in guard rules the security page draws. */
@@ -123,6 +129,28 @@ export const YUNWORK_ROUTES = {
   plugins: '/api/yunwork/plugins',
   /** POST: enable or disable one plugin bundle or one plugin row. */
   pluginToggle: '/api/yunwork/plugins/toggle',
+  /** GET `?path=&includeHidden=&limit=`: one level of directories for the employee folder browser. */
+  employeeFsBrowse: '/api/yunwork/employees/fs-browse',
+  /** POST `{ path, name }`: create one child directory from the employee folder browser. */
+  employeeFsMkdir: '/api/yunwork/employees/fs-browse/mkdir',
+  /** GET: aggregated board tasks (single tasks + team runs). */
+  boardTasks: '/api/yunwork/board/tasks',
+  /** GET: board lane summary counts. */
+  boardSummary: '/api/yunwork/board/summary',
+  /** GET: aggregated human action items (approvals, team confirms, memory proposals). */
+  humanActions: '/api/yunwork/human-actions',
+  /** POST `{ id }`: ignore a human action item in the current session. */
+  humanActionIgnore: '/api/yunwork/human-actions/ignore',
+  /** GET `?taskId=`: detailed view of a single task run. */
+  taskDetail: '/api/yunwork/tasks/detail',
+  /** GET `?triggerId=&limit=&offset=`: task runs triggered by a specific trigger. */
+  taskTriggerRuns: '/api/yunwork/tasks/trigger-runs',
+  /** GET `?employeeId=&memoryId=`: list historical revisions for a memory entry. */
+  employeeMemoryVersions: '/api/yunwork/employees/memories/versions',
+  /** GET `?employeeId=&memoryId=&fromRev=&toRev=`: line-level diff between two memory revisions. */
+  employeeMemoryDiff: '/api/yunwork/employees/memories/diff',
+  /** GET/POST: read or write the full MEMORY.md document view for an employee. */
+  employeeMemoryDocument: '/api/yunwork/employees/memories/document',
 } as const
 
 /** WebServer prefix for anonymous external webhook triggers (`/api/yunwork/webhooks/<triggerId>`). */
@@ -161,6 +189,10 @@ export interface YunworkResourceItem {
   readonly expertType?: string
   readonly teamInfo?: unknown
   readonly installed?: boolean
+  /** True when a connector lacks an http(s) URL (e.g. stdio) and requires manual/local configuration. */
+  readonly requiresConfig?: boolean
+  /** Human-readable configuration hint for connectors that cannot be one-click connected. */
+  readonly configHint?: string
 }
 
 export interface YunworkResourcesResponse {
@@ -477,6 +509,20 @@ export interface DigitalEmployeeTrigger {
   readonly nextRunAt?: string
   /** Result delivery; absent means "only in the task list". */
   readonly delivery?: DigitalEmployeeTriggerDelivery
+  readonly runCount?: number
+  readonly lastStatus?: 'succeeded' | 'failed'
+  readonly lastRunDurationMs?: number
+  readonly endDateAt?: string
+  readonly maxRuns?: number
+  readonly runAt?: string
+  readonly target?: { readonly kind: 'employee' | 'team'; readonly id: string }
+  readonly advanced?: {
+    readonly timeoutMs?: number
+    readonly retryCount?: number
+    readonly onFailure?: 'stop' | 'continue' | 'retry'
+    readonly recoveryWindowMinutes?: number
+    readonly memoryEnabled?: boolean
+  }
 }
 
 /** The three states one tool may be in for a digital employee. */
@@ -502,6 +548,8 @@ export interface DigitalEmployeeSecurityConfig {
   readonly toolPolicies: Readonly<Record<string, DigitalEmployeeToolPolicy>>
   /** Force the sandbox to `workspace-write` and refuse to post results outside the machine. */
   readonly localSecurityMode: boolean
+  /** Explicit switch for built-in tools. */
+  readonly builtinToolsEnabled?: boolean
 }
 
 export type DigitalEmployeeSecurityCategory =
@@ -513,7 +561,7 @@ export type DigitalEmployeeSecurityCategory =
   | 'privilege_escalation'
   | 'shell_evasion'
 
-export type DigitalEmployeeSecuritySeverity = 'CRITICAL' | 'HIGH'
+export type DigitalEmployeeSecuritySeverity = 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW' | 'INFO'
 
 /** One built-in guard rule as the settings page draws it. */
 export interface DigitalEmployeeSecurityRuleView {
@@ -588,6 +636,12 @@ export interface DigitalEmployeeProfile {
   readonly redlines: string
   readonly skillIds: readonly string[]
   readonly connectorIds: readonly string[]
+  readonly coreCapabilities?: readonly { readonly name: string; readonly description: string }[]
+  readonly workStyles?: readonly string[]
+  readonly deliveryCommitments?: readonly { readonly taskType: string; readonly workflow: string }[]
+  readonly conversationStyle?: 'humorous' | 'calm' | 'lively' | 'gentle'
+  readonly defaultModel?: string
+  readonly skillStates?: Readonly<Record<string, 'enabled' | 'disabled'>>
   readonly approvalPolicy: DigitalEmployeeApprovalPolicy
   readonly cwd?: string
   readonly triggers: readonly DigitalEmployeeTrigger[]
@@ -616,11 +670,129 @@ export interface DigitalEmployeeTemplate {
   readonly defaultApprovalPolicy: DigitalEmployeeApprovalPolicy
   /** How the role prefers to work, shown on the recruitment detail drawer. */
   readonly workMode?: string
+  /** Concise work-style bullets shown in the recruitment detail drawer. */
+  readonly workStyles?: readonly string[]
   readonly suggestedSkillIds: readonly string[]
   readonly suggestedConnectorIds: readonly string[]
+  readonly shortTags?: readonly string[]
+  readonly starterPrompts?: readonly string[]
 }
 
-export type EmployeeMemoryCategory = 'guideline' | 'preference' | 'fact' | 'lesson'
+export interface EmployeePendingQuestionOption {
+  readonly id: string
+  readonly label: string
+  readonly description?: string
+}
+
+export interface EmployeePendingQuestionItem {
+  readonly id: string
+  readonly prompt: string
+  readonly options?: readonly EmployeePendingQuestionOption[]
+  readonly allowCustom?: boolean
+}
+
+export interface EmployeePendingQuestion {
+  readonly taskId: string
+  readonly questions: readonly EmployeePendingQuestionItem[]
+}
+
+export interface EmployeeModelOption {
+  readonly id: string
+  readonly label: string
+  readonly provider: string
+}
+
+export interface EmployeeModelsResponse {
+  readonly items: readonly EmployeeModelOption[]
+  readonly defaultModelId?: string
+}
+
+/** One directory row of the employee folder browser. */
+export interface FsBrowseEntry {
+  readonly name: string
+  /** Absolute path, ready to send back as the next `path`. */
+  readonly path: string
+  /** Always true today: the browser only lists enterable directories. */
+  readonly isDirectory: boolean
+  /** The row is a symlink that resolves to a directory. */
+  readonly isSymlink: boolean
+}
+
+/** One jump target above the listed directory, root first. */
+export interface FsBrowseCrumb {
+  readonly name: string
+  readonly path: string
+}
+
+/** One filesystem root the browser may start from (`C:\` on Windows, `/` elsewhere). */
+export interface FsBrowseRoot {
+  readonly name: string
+  readonly path: string
+}
+
+/** One listing level of the employee folder browser. */
+export interface FsBrowseListing {
+  /** Canonical (`realpath`) directory that was listed. */
+  readonly path: string
+  /** The Host account's home directory, offered as the default start. */
+  readonly home: string
+  readonly roots: readonly FsBrowseRoot[]
+  readonly crumbs: readonly FsBrowseCrumb[]
+  readonly entries: readonly FsBrowseEntry[]
+  /** The level holds more directories than `limit` allowed. */
+  readonly truncated: boolean
+}
+
+/** Machine code of a folder-browser refusal. */
+export type FsBrowseErrorCode =
+  /** The path was empty, relative, drive-less on Windows, or carried a NUL byte. */
+  | 'invalid-path'
+  /** The path resolves to something that is not a directory. */
+  | 'not-a-directory'
+  /** The directory does not exist or cannot be read. */
+  | 'directory-unreadable'
+  /** The requested child name is not a single path segment. */
+  | 'invalid-name'
+  /** The child name is already taken (`409`). */
+  | 'exists'
+  /** The directory could not be created for any other reason. */
+  | 'create-failed'
+
+/**
+ * Error body of the folder-browser routes. It is not a {@link YunworkProblem}:
+ * these routes answer `400` (or `409` for `exists`) and carry a human sentence
+ * the page shows as-is, because nothing about them depends on the account.
+ */
+export interface FsBrowseErrorBody {
+  readonly error: {
+    readonly code: FsBrowseErrorCode
+    readonly message: string
+  }
+}
+
+export interface EmployeeSessionMessage {
+  readonly id: string
+  readonly taskId: string
+  readonly sessionId?: string
+  readonly role: 'user' | 'assistant'
+  readonly content: string
+  readonly createdAt: string
+  readonly status?: DigitalEmployeeTaskStatus
+  readonly error?: string
+}
+
+export type EmployeeMemoryCategory = string
+
+export interface MemoryDiffLine {
+  readonly type: 'same' | 'add' | 'del'
+  readonly text: string
+}
+
+export interface MemoryDiffResult {
+  readonly fromRev: string
+  readonly toRev: string
+  readonly lines: readonly MemoryDiffLine[]
+}
 
 export interface EmployeeMemoryRevision {
   readonly revisionId: string
@@ -680,6 +852,31 @@ export interface DigitalEmployeeTaskDelivery {
   readonly deliveredAt?: string
 }
 
+export interface TaskStepRecord {
+  readonly id: string
+  readonly title: string
+  readonly status: 'pending' | 'running' | 'completed' | 'failed'
+  readonly startedAt?: string
+  readonly finishedAt?: string
+  readonly detail?: string
+}
+
+export interface TaskEventRecord {
+  readonly id: string
+  readonly time: string
+  readonly type: string
+  readonly message: string
+}
+
+export interface TaskChatMessage {
+  readonly id: string
+  readonly role: 'user' | 'assistant'
+  readonly text: string
+  readonly createdAt: string
+  readonly status?: DigitalEmployeeTaskStatus
+  readonly error?: string
+}
+
 export interface DigitalEmployeeTaskRun {
   readonly id: string
   readonly employeeId: string
@@ -697,6 +894,12 @@ export interface DigitalEmployeeTaskRun {
   readonly teamRunId?: string
   readonly teamStepId?: string
   readonly error?: string
+  readonly failureReason?: string
+  readonly executionId?: string
+  readonly cancelReason?: string
+  readonly steps?: readonly TaskStepRecord[]
+  readonly events?: readonly TaskEventRecord[]
+  readonly messages?: readonly TaskChatMessage[]
   readonly pendingApproval?: DigitalEmployeeTaskApproval
   readonly approvalHistory: readonly DigitalEmployeeTaskApproval[]
   /** Where the settled summary was posted, when the trigger asked for delivery. */
@@ -718,6 +921,9 @@ export interface DigitalEmployeeTeamStep {
   readonly roleLabel: string
   readonly instructionTemplate: string
   readonly requireHumanConfirm?: boolean
+  readonly isLeader?: boolean
+  readonly workspaceOverride?: string
+  readonly modelOverride?: string
 }
 
 export interface TeamSopRevision {
@@ -959,4 +1165,84 @@ export interface YunworkTeamShareBundle {
     readonly skillIds: readonly string[]
     readonly connectorIds: readonly string[]
   }[]
+}
+
+/** Normalize a skill/connector identifier for cross-namespace matching. */
+export function normalizeResourceSlug(raw: string): string {
+  let s = (raw ?? '').trim().toLowerCase()
+  if (!s) return ''
+  s = s.replace(/^(gitcode:skill:|connector:|skill:|mcp:|dsh-)/, '')
+  s = s.replace(/-cli$/, '')
+  s = s.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
+  return s
+}
+
+/** Compare two resource IDs or slugs across `gitcode:skill:*`, `connector:*`, `dsh-*`, and `-cli` variants. */
+export function sameResource(a: string, b: string): boolean {
+  const rawA = (a ?? '').trim().toLowerCase()
+  const rawB = (b ?? '').trim().toLowerCase()
+  if (!rawA || !rawB) return false
+  if (rawA === rawB) return true
+  const normA = normalizeResourceSlug(rawA)
+  const normB = normalizeResourceSlug(rawB)
+  return Boolean(normA && normB && normA === normB)
+}
+
+export type BoardLaneId = 'pending' | 'running' | 'done' | 'waiting' | 'failed_cancelled'
+
+export interface BoardTaskItem {
+  readonly id: string
+  readonly kind: 'task' | 'team_run'
+  readonly title: string
+  readonly status: string
+  readonly lane: BoardLaneId
+  readonly triggerType: DigitalEmployeeTriggerType | 'team'
+  readonly assigneeId: string
+  readonly assigneeName: string
+  readonly createdAt: string
+  readonly startedAt?: string
+  readonly finishedAt?: string
+  readonly summary?: string
+  readonly error?: string
+  readonly sessionId?: string
+  readonly task?: DigitalEmployeeTaskRun
+  readonly teamRun?: DigitalEmployeeTeamRun
+}
+
+export interface BoardSummary {
+  readonly total: number
+  readonly pending: number
+  readonly running: number
+  readonly done: number
+  readonly waiting: number
+  readonly failed_cancelled: number
+}
+
+export interface HumanActionItem {
+  readonly id: string
+  readonly kind: 'task_approval' | 'team_confirm' | 'memory_proposal'
+  readonly status: 'pending' | 'resolved'
+  readonly title: string
+  readonly description: string
+  readonly employeeId?: string
+  readonly employeeName?: string
+  readonly taskId?: string
+  readonly teamRunId?: string
+  readonly proposalId?: string
+  readonly sessionId?: string
+  readonly createdAt: string
+  readonly severity?: DigitalEmployeeSecuritySeverity
+  readonly ruleId?: string
+}
+
+export interface TaskDetailResponse {
+  readonly task: DigitalEmployeeTaskRun
+  readonly employee?: DigitalEmployeeProfile
+}
+
+export interface TriggerSummaryStats {
+  readonly total: number
+  readonly enabled: number
+  readonly employee: number
+  readonly team: number
 }

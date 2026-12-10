@@ -4,10 +4,12 @@ import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import { computeNextRunAt, matchesCron, validateCronExpr } from '../src/host/employees/cron.js'
-import { EmployeeMemoryStore } from '../src/host/employees/memory.js'
+import { computeLineDiff, EmployeeMemoryStore } from '../src/host/employees/memory.js'
 import { DigitalEmployeeRegistry } from '../src/host/employees/registry.js'
+import { DigitalEmployeeRuntime } from '../src/host/employees/runner.js'
 import { EmployeeScheduler } from '../src/host/employees/scheduler.js'
 import { AtomicJsonStore } from '../src/host/employees/store.js'
+import { DigitalEmployeeTeamRegistry, DigitalEmployeeTeamRunner } from '../src/host/employees/teams.js'
 import type { InstalledExpertRecord } from '../src/host/resources.js'
 
 const tempDirs: string[] = []
@@ -339,5 +341,200 @@ describe('Cron parser & EmployeeScheduler', () => {
     for (const cat of ['engineering', 'product_design', 'data_ops', 'support_collab'] as const) {
       expect(templates.some((t) => t.category === cat)).toBe(true)
     }
+    for (const tpl of templates) {
+      expect(tpl.shortTags?.length ?? 0).toBeGreaterThanOrEqual(3)
+      expect(tpl.starterPrompts?.length ?? 0).toBeGreaterThanOrEqual(3)
+    }
+  })
+})
+
+describe('DigitalEmployeeTeamRunner last-step human confirmation', () => {
+  it('stops at waiting_confirm when only the final step requires it, then succeeds after approve', async () => {
+    const dir = makeTempDir()
+    const runtime = new DigitalEmployeeRuntime({ profileDir: dir })
+    const teamRegistry = new DigitalEmployeeTeamRegistry({ profileDir: dir })
+    const teamRunner = new DigitalEmployeeTeamRunner({
+      profileDir: dir,
+      teamRegistry,
+      employeeRuntime: runtime,
+    })
+
+    const first = (await runtime.registry.save({ name: '回归检查', roleTitle: '回归检查' })).employee
+    const last = (await runtime.registry.save({ name: 'UI 复核', roleTitle: 'UI 复核' })).employee
+
+    const team = await teamRegistry.save({
+      name: '仅末步确认 SOP',
+      mode: 'sequential',
+      steps: [
+        { employeeId: first.id, roleLabel: '回归检查', instructionTemplate: '目标：{{goal}}' },
+        {
+          employeeId: last.id,
+          roleLabel: 'UI 复核',
+          instructionTemplate: '承接：{{prev_output}}',
+          requireHumanConfirm: true,
+        },
+      ],
+    })
+
+    let sid = 0
+    runtime.setSessionController({
+      create: async () => ({ sessionId: `sess-last-${++sid}` }),
+      prompt: async () => ({ accepted: true }),
+    })
+
+    const run = await teamRunner.triggerTeamRun({ teamId: team.id, goal: '末步确认回归' })
+    await new Promise((r) => setTimeout(r, 30))
+
+    for (const sessionId of ['sess-last-1', 'sess-last-2']) {
+      await runtime.onSessionEvent(
+        { id: sessionId },
+        { type: 'assistant/message', message: { content: `${sessionId} 产出` } },
+      )
+      await runtime.onSessionEvent(
+        { id: sessionId },
+        { type: 'turn/end', reason: { kind: 'completed' } },
+      )
+      await new Promise((r) => setTimeout(r, 30))
+    }
+
+    // The last step finished, yet the run must wait for a human instead of completing.
+    const waiting = await teamRunner.getRun(run.id)
+    expect(waiting?.status).toBe('waiting_confirm')
+    expect(waiting?.steps.map((s) => s.status)).toEqual(['succeeded', 'succeeded'])
+
+    await teamRunner.confirmStep(run.id, 'approve', '末步通过')
+    const finished = await teamRunner.waitForRun(run.id)
+    expect(finished?.status).toBe('succeeded')
+    expect(finished?.finalOutput).toBe('sess-last-2 产出')
+
+    teamRunner.dispose()
+    runtime.dispose()
+  })
+})
+
+describe('trigger statistics persistence', () => {
+  it('keeps runCount, lastStatus, lastRunDurationMs and the scheduling fields across a stats write', async () => {
+    const dir = makeTempDir()
+    const runtime = new DigitalEmployeeRuntime({ profileDir: dir })
+    const { employee } = await runtime.registry.save({
+      name: '统计员',
+      roleTitle: '统计',
+      triggers: [
+        {
+          id: 'trg-stats',
+          type: 'manual',
+          label: '手动',
+          promptTemplate: '跑一次',
+          runCount: 0,
+          endDateAt: '2026-12-31T00:00:00.000Z',
+          maxRuns: 5,
+          runAt: '2026-12-10T09:00:00.000Z',
+          target: { kind: 'employee', id: 'emp_target' },
+          advanced: {
+            timeoutMs: 1000,
+            retryCount: 2,
+            onFailure: 'retry',
+            recoveryWindowMinutes: 10,
+            memoryEnabled: true,
+          },
+        },
+      ],
+    })
+
+    runtime.setSessionController({
+      create: async () => ({ sessionId: 'sess-stats' }),
+      prompt: async () => ({ accepted: true }),
+    })
+    await runtime.triggerTask({
+      employeeId: employee.id,
+      prompt: '跑一次',
+      triggerId: 'trg-stats',
+      triggerType: 'manual',
+    })
+    await runtime.onSessionEvent(
+      { id: 'sess-stats' },
+      { type: 'assistant/message', message: { content: '完成' } },
+    )
+    await runtime.onSessionEvent({ id: 'sess-stats' }, { type: 'turn/end', reason: { kind: 'completed' } })
+    // `updateTriggerStats` runs detached; give it a tick to land.
+    await new Promise((resolve) => setTimeout(resolve, 50))
+
+    const stored = (await new DigitalEmployeeRegistry({ profileDir: dir }).get(employee.id))?.triggers.find(
+      (t) => t.id === 'trg-stats',
+    )
+    expect(stored?.runCount).toBe(1)
+    expect(stored?.lastStatus).toBe('succeeded')
+    expect(stored?.lastRunDurationMs).toBeGreaterThanOrEqual(0)
+    expect(stored?.endDateAt).toBe('2026-12-31T00:00:00.000Z')
+    expect(stored?.maxRuns).toBe(5)
+    expect(stored?.runAt).toBe('2026-12-10T09:00:00.000Z')
+    expect(stored?.target).toEqual({ kind: 'employee', id: 'emp_target' })
+    expect(stored?.advanced).toEqual({
+      timeoutMs: 1000,
+      retryCount: 2,
+      onFailure: 'retry',
+      recoveryWindowMinutes: 10,
+      memoryEnabled: true,
+    })
+    runtime.dispose()
+  })
+})
+
+describe('EmployeeMemoryStore file naming', () => {
+  it('keeps two ids that clean to the same file name apart', async () => {
+    const dir = makeTempDir()
+    const store = new EmployeeMemoryStore({ profileDir: dir })
+
+    await store.save('team/a', { title: 'A', category: 'guideline', content: 'A 的内容' })
+    await store.save('team:a', { title: 'B', category: 'guideline', content: 'B 的内容' })
+
+    expect((await store.list('team/a')).map((e) => e.title)).toEqual(['A'])
+    expect((await store.list('team:a')).map((e) => e.title)).toEqual(['B'])
+  })
+})
+
+describe('computeLineDiff', () => {
+  it('diffs ordinary content line by line', () => {
+    expect(computeLineDiff('a\nb', 'a\nc')).toEqual([
+      { type: 'same', text: 'a' },
+      { type: 'del', text: 'b' },
+      { type: 'add', text: 'c' },
+    ])
+  })
+
+  it('degrades to a summary instead of building an O(m*n) table for huge inputs', () => {
+    const big = Array.from({ length: 1600 }, (_, i) => `line ${i}`).join('\n')
+
+    const lines = computeLineDiff(big, `${big}\nextra`)
+
+    expect(lines).toHaveLength(2)
+    expect(lines[0]?.type).toBe('del')
+    expect(lines[1]?.type).toBe('add')
+  })
+})
+
+describe('cron day-of-month / day-of-week', () => {
+  it('ORs the two fields when both are restricted', () => {
+    // 2026-12-07 is a Monday and not the 1st; 2026-12-01 is a Tuesday and the 1st.
+    expect(matchesCron('0 9 1 * 1', new Date(2026, 11, 7, 9, 0, 0))).toBe(true)
+    expect(matchesCron('0 9 1 * 1', new Date(2026, 11, 1, 9, 0, 0))).toBe(true)
+    // 2026-12-02 is a Wednesday and not the 1st.
+    expect(matchesCron('0 9 1 * 1', new Date(2026, 11, 2, 9, 0, 0))).toBe(false)
+  })
+
+  it('keeps single-condition matching when only one field is restricted', () => {
+    expect(matchesCron('0 9 * * 1', new Date(2026, 11, 7, 9, 0, 0))).toBe(true)
+    expect(matchesCron('0 9 * * 1', new Date(2026, 11, 8, 9, 0, 0))).toBe(false)
+    expect(matchesCron('0 9 1 * *', new Date(2026, 11, 1, 9, 0, 0))).toBe(true)
+    expect(matchesCron('0 9 1 * *', new Date(2026, 11, 2, 9, 0, 0))).toBe(false)
+  })
+
+  it('computes the next run under OR semantics', () => {
+    const next = computeNextRunAt({ type: 'cron', cronExpr: '0 9 1 * 1' }, new Date(2026, 11, 2, 10, 0, 0))
+
+    expect(next?.getMonth()).toBe(11)
+    expect(next?.getDate()).toBe(7)
+    expect(next?.getHours()).toBe(9)
+    expect(next?.getMinutes()).toBe(0)
   })
 })

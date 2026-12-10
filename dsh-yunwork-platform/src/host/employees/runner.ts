@@ -44,6 +44,11 @@ export interface SessionControllerLike {
     sessionId?: string
     agentPreset?: string
   }): Promise<{ readonly sessionId: string; readonly agentPreset?: string }>
+  selectModel?(req: {
+    readonly sessionId: string
+    readonly provider: string
+    readonly model: string
+  }): Promise<unknown>
   prompt(
     req: {
       requestId: string
@@ -90,6 +95,8 @@ export interface SessionEventLike extends SessionEventPayloadLike {
 export interface UserQuestionRequestEventLike {
   readonly agent?: { readonly id: string }
   readonly questions: readonly { readonly id: string }[]
+  /** Aborted when the Host tears the turn down; the pending question must not outlive it. */
+  readonly signal?: AbortSignal
 }
 
 export interface UserQuestionAnswerLike {
@@ -106,6 +113,11 @@ export interface TriggerEmployeeTaskInput {
   readonly teamRunId?: string
   readonly teamStepId?: string
   readonly reuseSessionId?: string
+  readonly reuseTaskId?: string
+  readonly modelId?: string
+  readonly cwd?: string
+  readonly model?: string
+  readonly provider?: string
 }
 
 interface ActiveRunEntry {
@@ -115,7 +127,8 @@ interface ActiveRunEntry {
   /** The workspace this run was created in; the file guard measures IM reach against it. */
   readonly cwd: string
   readonly memoryContext: string
-  injected: boolean
+  /** Agent ids the employee prompt block was already injected into (the run session and its subagents). */
+  readonly injectedAgentIds: Set<string>
   lastAssistantText?: string
   lastError?: string
 }
@@ -241,15 +254,26 @@ export class DigitalEmployeeRuntime {
 
   private sessionController?: SessionControllerLike
   private agents?: EmployeeAgentsLookup
+  /** Workspace every employee session is filed under; `undefined` until isolation is ready. */
+  private employeeWorkspaceId?: string
   private readonly profileDir?: string | (() => string | undefined)
   private readonly now: () => string
   private readonly approvalTimeoutMs: number
   private readonly taskTimeoutMs: number
   private readonly resolveSkillById?: (skillId: string) => SkillDefinitionLike | undefined
   private readonly activeRunsBySession = new Map<string, ActiveRunEntry>()
+  /** Child session id → parent session id, so a subagent inherits its parent run's guard. */
+  private readonly parentSessionByChild = new Map<string, string>()
   private readonly abortControllersByTask = new Map<string, AbortController>()
   private readonly taskTimersByTask = new Map<string, ReturnType<typeof setTimeout>>()
   private readonly pendingApprovalsByTask = new Map<string, PendingApprovalEntry[]>()
+  private readonly pendingQuestionsByTask = new Map<
+    string,
+    {
+      readonly data: import('../../shared.js').EmployeePendingQuestion
+      readonly resolve: (ans: UserQuestionAnswerLike) => void
+    }
+  >()
   private readonly taskSettledListeners = new Set<(task: DigitalEmployeeTaskRun) => void | Promise<void>>()
 
   constructor(
@@ -306,6 +330,20 @@ export class DigitalEmployeeRuntime {
     this.sessionController = controller
   }
 
+  /**
+   * Point every new employee session at one dedicated Workspace, which is what
+   * keeps them out of the main sidebar's ungrouped list.
+   * @param workspaceId - the Workspace id, or `undefined` to fall back to `cwd`.
+   */
+  setEmployeeWorkspaceId(workspaceId: string | undefined): void {
+    this.employeeWorkspaceId = workspaceId?.trim() || undefined
+  }
+
+  /** The Workspace employee sessions are filed under, when isolation is ready. */
+  getEmployeeWorkspaceId(): string | undefined {
+    return this.employeeWorkspaceId
+  }
+
   setAgents(agents: EmployeeAgentsLookup | undefined): void {
     this.agents = agents
   }
@@ -318,6 +356,13 @@ export class DigitalEmployeeRuntime {
   }
 
   private notifyTaskSettled(task: DigitalEmployeeTaskRun): void {
+    if (task.triggerId && (task.status === 'succeeded' || task.status === 'failed')) {
+      const durationMs =
+        task.startedAt && task.finishedAt
+          ? Math.max(0, new Date(task.finishedAt).getTime() - new Date(task.startedAt).getTime())
+          : undefined
+      void this.updateTriggerStats(task.employeeId, task.triggerId, task.status, durationMs)
+    }
     for (const listener of this.taskSettledListeners) {
       try {
         const res = listener(task)
@@ -329,6 +374,33 @@ export class DigitalEmployeeRuntime {
       } catch (err) {
         console.error('[yunwork-employees] taskSettled listener error:', err)
       }
+    }
+  }
+
+  private async updateTriggerStats(
+    employeeId: string,
+    triggerId: string,
+    status: 'succeeded' | 'failed',
+    durationMs?: number,
+  ): Promise<void> {
+    try {
+      const emp = await this.registry.get(employeeId)
+      if (!emp) return
+      const idx = emp.triggers.findIndex((t) => t.id === triggerId)
+      if (idx === -1) return
+      const nextTriggers = emp.triggers.map((t, i) =>
+        i === idx
+          ? {
+              ...t,
+              runCount: (t.runCount ?? 0) + 1,
+              lastStatus: status,
+              ...(durationMs !== undefined ? { lastRunDurationMs: durationMs } : {}),
+            }
+          : t,
+      )
+      await this.registry.save({ ...emp, triggers: nextTriggers })
+    } catch {
+      // Best-effort trigger stats update.
     }
   }
 
@@ -350,6 +422,65 @@ export class DigitalEmployeeRuntime {
     }
   }
 
+  /**
+   * Answer and drop a pending question so the turn it belongs to can never hang on a question nobody can answer.
+   * @param taskId - the task whose question is outstanding.
+   * @param custom - the default answer every question is resolved with.
+   */
+  private settlePendingQuestion(taskId: string, custom: string): void {
+    const pending = this.pendingQuestionsByTask.get(taskId)
+    if (!pending) return
+    this.pendingQuestionsByTask.delete(taskId)
+    pending.resolve({
+      answers: pending.data.questions.map((q) => ({ id: q.id, selected: [], custom })),
+    })
+  }
+
+  /**
+   * Record that one session was spawned by another, so the guard can follow the lineage.
+   *
+   * The Host files a subagent session under `session.header.parentSession`; this method is the explicit
+   * form for callers that already know the pair.
+   */
+  bindSubagentSession(parentSessionId: string, childSessionId: string): void {
+    const parent = parentSessionId.trim()
+    const child = childSessionId.trim()
+    if (!parent || !child || parent === child) return
+    this.parentSessionByChild.set(child, parent)
+  }
+
+  /** The parent session id the Host reports for an agent, when it exposes one. */
+  private readParentSessionId(agent: unknown): string | undefined {
+    if (!agent || typeof agent !== 'object') return undefined
+    const header = (agent as { session?: { header?: { parentSession?: unknown } } }).session?.header
+    const parent = header?.parentSession
+    return typeof parent === 'string' && parent.trim() ? parent.trim() : undefined
+  }
+
+  /**
+   * The run a session belongs to, following subagent lineage up to the run's own session.
+   *
+   * Guards use this so a `deny` rule or an approval cannot be bypassed by delegating the call to a subagent.
+   * Session lifecycle events deliberately do NOT use it: a subagent's `turn/end` must not settle its parent task.
+   */
+  private resolveActiveRun(sessionId: string, depth = 0): ActiveRunEntry | undefined {
+    const direct = this.activeRunsBySession.get(sessionId)
+    if (direct) return direct
+    if (depth >= 8) return undefined
+    const recorded = this.parentSessionByChild.get(sessionId)
+    const parent = recorded ?? this.readParentSessionId(this.agents?.get(sessionId))
+    if (!parent || parent === sessionId) return undefined
+    if (!recorded) this.parentSessionByChild.set(sessionId, parent)
+    return this.resolveActiveRun(parent, depth + 1)
+  }
+
+  /** Forget every subagent binding that hangs off one session, once that session's run is over. */
+  private pruneSubagentBindings(sessionId: string): void {
+    for (const [child, parent] of Array.from(this.parentSessionByChild.entries())) {
+      if (parent === sessionId || child === sessionId) this.parentSessionByChild.delete(child)
+    }
+  }
+
   private clearTaskWatchdog(taskId: string): void {
     const timer = this.taskTimersByTask.get(taskId)
     if (timer !== undefined) {
@@ -367,6 +498,8 @@ export class DigitalEmployeeRuntime {
       this.abortControllersByTask.get(taskId)?.abort()
       this.abortControllersByTask.delete(taskId)
       this.settleAllTaskApprovals(taskId, 'cancelled')
+      this.settlePendingQuestion(taskId, '任务执行超时，请基于最合理的默认假设直接给出结论。')
+      this.pruneSubagentBindings(sessionId)
       try {
         if (this.sessionController?.cancel) {
           void this.sessionController.cancel({ sessionId }).catch(() => {})
@@ -407,6 +540,10 @@ export class DigitalEmployeeRuntime {
     for (const taskId of Array.from(this.pendingApprovalsByTask.keys())) {
       this.settleAllTaskApprovals(taskId, 'cancelled')
     }
+    for (const taskId of Array.from(this.pendingQuestionsByTask.keys())) {
+      this.settlePendingQuestion(taskId, '数字员工运行时已关闭，请基于最合理的默认假设直接给出结论。')
+    }
+    this.parentSessionByChild.clear()
     this.activeRunsBySession.clear()
   }
 
@@ -423,17 +560,63 @@ export class DigitalEmployeeRuntime {
       throw new Error(`数字员工已停用，无法执行 ${triggerType} 触发：${employee.name}`)
     }
 
-    const task = await this.taskStore.create({
-      employeeId: employee.id,
-      employeeName: employee.name,
-      triggerId: input.triggerId,
-      triggerType,
-      prompt: input.prompt,
-      retryOfTaskId: input.retryOfTaskId,
-      attempt: input.attempt,
-      teamRunId: input.teamRunId,
-      teamStepId: input.teamStepId,
-    })
+    const existingTask = input.reuseTaskId ? await this.taskStore.get(input.reuseTaskId) : undefined
+    const task = existingTask && existingTask.employeeId === employee.id
+      ? (await this.taskStore.update(existingTask.id, (cur) => {
+          const prevMessages =
+            cur.messages && cur.messages.length > 0
+              ? cur.messages
+              : [
+                  {
+                    id: `${cur.id}-u1`,
+                    role: 'user' as const,
+                    text: cur.prompt,
+                    createdAt: cur.createdAt,
+                  },
+                  ...(cur.output
+                    ? [
+                        {
+                          id: `${cur.id}-a1`,
+                          role: 'assistant' as const,
+                          text: cur.output,
+                          createdAt: cur.finishedAt ?? cur.createdAt,
+                          status: cur.status,
+                        },
+                      ]
+                    : []),
+                ]
+          const nextAttempt = cur.attempt + 1
+          return {
+            ...cur,
+            prompt: input.prompt,
+            status: 'queued',
+            attempt: nextAttempt,
+            messages: [
+              ...prevMessages,
+              {
+                id: `${cur.id}-u${nextAttempt}`,
+                role: 'user' as const,
+                text: input.prompt,
+                createdAt: this.now(),
+              },
+            ],
+            error: undefined,
+            failureReason: undefined,
+            finishedAt: undefined,
+            pendingApproval: undefined,
+          }
+        })) ?? existingTask
+      : await this.taskStore.create({
+          employeeId: employee.id,
+          employeeName: employee.name,
+          triggerId: input.triggerId,
+          triggerType,
+          prompt: input.prompt,
+          retryOfTaskId: input.retryOfTaskId,
+          attempt: input.attempt,
+          teamRunId: input.teamRunId,
+          teamStepId: input.teamStepId,
+        })
 
     if (!this.sessionController) {
       const failed = await this.taskStore.update(task.id, (cur) => ({
@@ -454,7 +637,8 @@ export class DigitalEmployeeRuntime {
     try {
       const memoryContext = await this.memoryStore.buildPromptContext(employee.id)
       const requestedReuse = input.reuseSessionId?.trim()
-      const effectiveCwd = employee.cwd?.trim() || os.homedir()
+      // A task-level cwd wins over the employee's stored one, so one employee can work in several folders.
+      const effectiveCwd = input.cwd?.trim() || employee.cwd?.trim() || os.homedir()
 
       if (requestedReuse && !this.activeRunsBySession.has(requestedReuse)) {
         const entry: ActiveRunEntry = {
@@ -463,7 +647,7 @@ export class DigitalEmployeeRuntime {
           triggerType,
           cwd: effectiveCwd,
           memoryContext,
-          injected: false,
+          injectedAgentIds: new Set<string>(),
         }
         this.activeRunsBySession.set(requestedReuse, entry)
         const existingAgent = this.agents?.get(requestedReuse)
@@ -471,6 +655,13 @@ export class DigitalEmployeeRuntime {
           this.injectIntoAgent(existingAgent, entry)
         }
         try {
+          if (input.model && this.sessionController.selectModel) {
+            await this.sessionController.selectModel({
+              sessionId: input.reuseSessionId!,
+              provider: input.provider || 'yunwork',
+              model: input.model,
+            })
+          }
           await this.sessionController.prompt(
             {
               requestId: randomUUID(),
@@ -498,9 +689,12 @@ export class DigitalEmployeeRuntime {
         }
       }
 
-      const created = await this.sessionController.create({
-        cwd: effectiveCwd,
-      })
+      // File the session under the employees' own Workspace so it never lands in
+      // the main sidebar's ungrouped bucket. `origin` is not part of the session
+      // contract, so it is not sent; without a Workspace we keep the old shape.
+      const created = this.employeeWorkspaceId
+        ? await this.sessionController.create({ workspaceId: this.employeeWorkspaceId })
+        : await this.sessionController.create({ cwd: effectiveCwd })
       sessionId = created.sessionId
 
       const entry: ActiveRunEntry = {
@@ -509,7 +703,7 @@ export class DigitalEmployeeRuntime {
         triggerType,
         cwd: effectiveCwd,
         memoryContext,
-        injected: false,
+        injectedAgentIds: new Set<string>(),
       }
       this.activeRunsBySession.set(sessionId, entry)
 
@@ -527,6 +721,13 @@ export class DigitalEmployeeRuntime {
       }))
 
       this.startTaskWatchdog(task.id, sessionId)
+      if (input.model && this.sessionController.selectModel) {
+        await this.sessionController.selectModel({
+          sessionId,
+          provider: input.provider || 'yunwork',
+          model: input.model,
+        })
+      }
       await this.sessionController.prompt(
         {
           requestId: randomUUID(),
@@ -559,14 +760,19 @@ export class DigitalEmployeeRuntime {
   }
 
   onAgentCreated(agent: AgentLike): void {
-    const entry = this.activeRunsBySession.get(agent.id)
-    if (!entry || entry.injected) return
+    // A subagent is filed under its parent's run, so record the lineage before resolving the entry.
+    const parent = this.readParentSessionId(agent)
+    if (parent && parent !== agent.id) {
+      this.parentSessionByChild.set(agent.id, parent)
+    }
+    const entry = this.resolveActiveRun(agent.id)
+    if (!entry) return
     this.injectIntoAgent(agent, entry)
   }
 
   private injectIntoAgent(agent: AgentLike, entry: ActiveRunEntry): void {
-    if (entry.injected) return
-    entry.injected = true
+    if (entry.injectedAgentIds.has(agent.id)) return
+    entry.injectedAgentIds.add(agent.id)
     const block = buildEmployeePromptBlock(entry.employee, entry.memoryContext)
     try {
       agent.ctx.inject(['systemPrompt'], (scope) => {
@@ -626,6 +832,8 @@ export class DigitalEmployeeRuntime {
     this.clearTaskWatchdog(entry.taskId)
     this.abortControllersByTask.delete(entry.taskId)
     this.settleAllTaskApprovals(entry.taskId, 'cancelled')
+    this.settlePendingQuestion(entry.taskId, '关联会话已终止，请基于最合理的默认假设直接给出结论。')
+    this.pruneSubagentBindings(sessionId)
     const updated = await this.taskStore.update(entry.taskId, (cur) => ({
       ...cur,
       status: 'failed',
@@ -676,7 +884,7 @@ export class DigitalEmployeeRuntime {
     if (event.type !== 'turn/end') return
 
     const kind = payload.reason?.kind
-    const status =
+    const status: 'succeeded' | 'failed' | 'cancelled' =
       kind === 'completed' ? 'succeeded' : kind === 'aborted' ? 'cancelled' : 'failed'
     const errorMessage =
       status === 'failed'
@@ -702,22 +910,52 @@ export class DigitalEmployeeRuntime {
 
     this.clearTaskWatchdog(entry.taskId)
     this.settleAllTaskApprovals(entry.taskId, 'cancelled')
+    this.settlePendingQuestion(entry.taskId, '本轮已结束，请基于最合理的默认假设直接给出结论。')
     this.abortControllersByTask.delete(entry.taskId)
     this.activeRunsBySession.delete(session.id)
+    this.pruneSubagentBindings(session.id)
 
-    const updated = await this.taskStore.update(entry.taskId, (cur) => ({
-      ...cur,
-      status,
-      pendingApproval: undefined,
-      ...(status === 'succeeded'
-        ? {
-            ...(cappedOutput ? { output: cappedOutput } : {}),
-            summary: summaryText || cur.summary || '任务已完成',
-          }
-        : {}),
-      ...(errorMessage ? { error: errorMessage } : {}),
-      finishedAt: this.now(),
-    }))
+    const updated = await this.taskStore.update(entry.taskId, (cur) => {
+      const baseMessages =
+        cur.messages && cur.messages.length > 0
+          ? cur.messages
+          : [
+              {
+                id: `${cur.id}-u${cur.attempt}`,
+                role: 'user' as const,
+                text: cur.prompt,
+                createdAt: cur.createdAt,
+              },
+            ]
+      const assistantText = cappedOutput || errorMessage || ''
+      const nextMessages = assistantText
+        ? [
+            ...baseMessages,
+            {
+              id: `${cur.id}-a${cur.attempt}`,
+              role: 'assistant' as const,
+              text: assistantText,
+              createdAt: this.now(),
+              status,
+              ...(errorMessage ? { error: errorMessage } : {}),
+            },
+          ]
+        : baseMessages
+      return {
+        ...cur,
+        status,
+        messages: nextMessages,
+        pendingApproval: undefined,
+        ...(status === 'succeeded'
+          ? {
+              ...(cappedOutput ? { output: cappedOutput } : {}),
+              summary: summaryText || cur.summary || '任务已完成',
+            }
+          : {}),
+        ...(errorMessage ? { error: errorMessage } : {}),
+        finishedAt: this.now(),
+      }
+    })
     if (updated) this.notifyTaskSettled(updated)
   }
 
@@ -726,17 +964,114 @@ export class DigitalEmployeeRuntime {
     next: () => Promise<UserQuestionAnswerLike>,
   ): Promise<UserQuestionAnswerLike> {
     const agentId = req.agent?.id
-    if (!agentId || !this.activeRunsBySession.has(agentId)) {
+    const entry = agentId ? this.resolveActiveRun(agentId) : undefined
+    if (!agentId || !entry) {
       return next()
     }
-    return {
-      answers: req.questions.map((q) => ({
-        id: q.id,
-        selected: [],
-        custom:
-          '当前为数字员工自主执行模式，请基于最合理的默认假设直接继续完成任务，并在最终结果中注明假设',
-      })),
+    if (entry.triggerType !== 'manual') {
+      return {
+        answers: req.questions.map((q) => ({
+          id: q.id,
+          selected: [],
+          custom:
+            '当前为数字员工自主执行模式，请基于最合理的默认假设直接继续完成任务，并在最终结果中注明假设',
+        })),
+      }
     }
+
+    return new Promise<UserQuestionAnswerLike>((resolve) => {
+      const pending = {
+        data: {
+          taskId: entry.taskId,
+          questions: req.questions.map((rawQ) => {
+            const q = rawQ as {
+              readonly id: string
+              readonly prompt?: string
+              readonly options?: readonly {
+                readonly id: string
+                readonly label: string
+                readonly description?: string
+              }[]
+              readonly allowCustom?: boolean
+            }
+            return {
+              id: q.id,
+              prompt: q.prompt ?? '',
+              ...(q.options ? { options: q.options } : {}),
+              ...(q.allowCustom !== undefined ? { allowCustom: q.allowCustom } : {}),
+            }
+          }),
+        },
+        resolve,
+      }
+      this.pendingQuestionsByTask.set(entry.taskId, pending)
+
+      // An aborted turn must not leave a question nobody can answer hanging on the task.
+      const signal = req.signal
+      if (signal) {
+        const onAbort = (): void => {
+          if (this.pendingQuestionsByTask.get(entry.taskId) !== pending) return
+          this.pendingQuestionsByTask.delete(entry.taskId)
+          resolve({
+            answers: pending.data.questions.map((q) => ({
+              id: q.id,
+              selected: [],
+              custom: '提问已中止，请基于最合理的默认假设直接继续完成任务。',
+            })),
+          })
+        }
+        if (signal.aborted) {
+          onAbort()
+          return
+        }
+        signal.addEventListener('abort', onAbort, { once: true })
+      }
+    })
+  }
+
+  getPendingQuestion(taskId: string): import('../../shared.js').EmployeePendingQuestion | undefined {
+    return this.pendingQuestionsByTask.get(taskId)?.data
+  }
+
+  answerUserQuestion(input: {
+    readonly taskId: string
+    readonly answers?: ReadonlyArray<{
+      readonly id: string
+      readonly selected: readonly string[]
+      readonly custom?: string
+    }>
+    readonly skipped?: boolean
+  }): boolean {
+    const pending = this.pendingQuestionsByTask.get(input.taskId)
+    if (!pending) return false
+    this.pendingQuestionsByTask.delete(input.taskId)
+    if (input.skipped || !input.answers) {
+      pending.resolve({
+        answers: pending.data.questions.map((q) => ({
+          id: q.id,
+          selected: [],
+          custom: '用户已跳过该问题，请基于最合理的默认假设继续完成任务。',
+        })),
+      })
+      return true
+    }
+    pending.resolve({
+      answers: input.answers.map((a) => ({
+        id: a.id,
+        selected: [...a.selected],
+        ...(a.custom !== undefined ? { custom: a.custom } : {}),
+      })),
+    })
+    return true
+  }
+
+  getLiveOutput(taskId: string): string | undefined {
+    for (const entry of this.activeRunsBySession.values()) {
+      if (entry.taskId === taskId) {
+        return entry.lastAssistantText || undefined
+      }
+    }
+    return undefined
   }
 
   /**
@@ -750,7 +1085,7 @@ export class DigitalEmployeeRuntime {
     readonly triggerType: DigitalEmployeeTriggerType
     readonly cwd: string
   } | undefined {
-    const entry = this.activeRunsBySession.get(sessionId)
+    const entry = this.resolveActiveRun(sessionId)
     if (!entry) return undefined
     return {
       taskId: entry.taskId,
@@ -925,7 +1260,7 @@ export class DigitalEmployeeRuntime {
   ): Promise<PreToolDecisionLike> {
     const sessionId = exec.agent?.id
     if (!sessionId) return next()
-    const entry = this.activeRunsBySession.get(sessionId)
+    const entry = this.resolveActiveRun(sessionId)
     if (!entry) return next()
 
     let employee = entry.employee
@@ -997,7 +1332,7 @@ export class DigitalEmployeeRuntime {
     req: ApprovalRequestEventLike,
     next: () => Promise<EmployeeApprovalOutcome>,
   ): Promise<EmployeeApprovalOutcome> {
-    const entry = this.activeRunsBySession.get(req.agent.id)
+    const entry = this.resolveActiveRun(req.agent.id)
     if (!entry) {
       return next()
     }
@@ -1007,8 +1342,15 @@ export class DigitalEmployeeRuntime {
 
     const requestId = req.callId ?? `apr_${randomUUID().slice(0, 8)}`
     const summary = req.reason?.trim() || `调用工具 ${req.toolName}`
-    const policy = entry.employee.approvalPolicy
-    const security = resolveSecurityConfig(entry.employee.security, policy)
+    // Read the live profile, exactly like the pre-execute guard: a policy edited mid-run must take effect here too.
+    let employee = entry.employee
+    try {
+      employee = (await this.registry.get(entry.employee.id)) ?? entry.employee
+    } catch {
+      // A store that cannot be read falls back to the profile captured when the run started.
+    }
+    const policy = employee.approvalPolicy
+    const security = resolveSecurityConfig(employee.security, policy)
     const toolPolicy = security.toolPolicies[req.toolName]
 
     if (toolPolicy === 'deny') {
@@ -1105,7 +1447,7 @@ export class DigitalEmployeeRuntime {
     return updated ?? task
   }
 
-  async cancelTask(taskId: string): Promise<DigitalEmployeeTaskRun> {
+  async cancelTask(taskId: string, reason?: string): Promise<DigitalEmployeeTaskRun> {
     const task = await this.taskStore.get(taskId)
     if (!task) {
       throw new Error(`任务不存在：${taskId}`)
@@ -1115,9 +1457,11 @@ export class DigitalEmployeeRuntime {
     this.abortControllersByTask.get(taskId)?.abort()
     this.abortControllersByTask.delete(taskId)
     this.settleAllTaskApprovals(taskId, 'cancelled')
+    this.settlePendingQuestion(taskId, '任务已取消，请基于最合理的默认假设直接给出结论。')
 
     if (task.sessionId) {
       this.activeRunsBySession.delete(task.sessionId)
+      this.pruneSubagentBindings(task.sessionId)
       try {
         if (this.sessionController?.cancel) {
           await this.sessionController.cancel({ sessionId: task.sessionId })
@@ -1132,6 +1476,7 @@ export class DigitalEmployeeRuntime {
     const updated = await this.taskStore.update(taskId, (cur) => ({
       ...cur,
       status: 'cancelled',
+      ...(reason?.trim() ? { cancelReason: reason.trim() } : {}),
       pendingApproval: undefined,
       finishedAt: this.now(),
     }))

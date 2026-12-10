@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { copyFileSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import type { z } from 'zod'
 
@@ -90,6 +90,52 @@ function isEnoent(error: unknown): boolean {
   )
 }
 
+/** Transient OS-level failures: the file is fine, the handle is not. Never treat these as corruption. */
+const TRANSIENT_READ_CODES = new Set(['EPERM', 'EBUSY', 'EMFILE', 'EACCES'])
+
+function errorCode(error: unknown): string | undefined {
+  return error && typeof error === 'object' && 'code' in error
+    ? (error as { code?: unknown }).code as string | undefined
+    : undefined
+}
+
+function isTransientReadError(error: unknown): boolean {
+  const code = errorCode(error)
+  return code !== undefined && TRANSIENT_READ_CODES.has(code)
+}
+
+/** Read a file, retrying the transient OS-level failures the write side already retries. */
+function readFileWithRetry(filePath: string): string {
+  const backoffs = [20, 40, 80]
+  for (let attempt = 0; attempt <= backoffs.length; attempt += 1) {
+    try {
+      return readFileSync(filePath, 'utf8')
+    } catch (error) {
+      if (isTransientReadError(error) && attempt < backoffs.length) {
+        sleepSync(backoffs[attempt] ?? 20)
+        continue
+      }
+      throw error
+    }
+  }
+  // Unreachable: the loop either returns or throws.
+  throw new Error(`读取失败：${filePath}`)
+}
+
+interface StatSignature {
+  readonly mtimeMs: number
+  readonly size: number
+}
+
+function statSignature(filePath: string): StatSignature | undefined {
+  try {
+    const stat = statSync(filePath)
+    return { mtimeMs: stat.mtimeMs, size: stat.size }
+  } catch {
+    return undefined
+  }
+}
+
 /**
  * Zero-dependency atomic JSON store with in-process per-file serialization,
  * temp-file + `renameSync` atomic replacement, and corrupt-file backup recovery.
@@ -100,6 +146,8 @@ export class AtomicJsonStore<T> {
   private readonly createDefault: () => T
   private readonly now: () => number
   private memoryValue?: T
+  /** Last value read from or written to disk, keyed by the stat signature it was read at. */
+  private cache?: { readonly signature: StatSignature; readonly value: T }
 
   constructor(options: AtomicJsonStoreOptions<T>) {
     this.filePathInput = options.filePath
@@ -134,6 +182,25 @@ export class AtomicJsonStore<T> {
     })
   }
 
+  /**
+   * Validate parsed JSON against the schema.
+   *
+   * An array schema validates record by record and drops the records that fail, so one bad row never
+   * wipes the whole file. Only a top-level shape violation (or a JSON syntax error) counts as corruption.
+   */
+  private validate(parsedJson: unknown): { readonly ok: true; readonly data: T } | { readonly ok: false } {
+    const validated = this.schema.safeParse(parsedJson)
+    if (validated.success) return { ok: true, data: validated.data }
+
+    const element = (this.schema as unknown as { element?: z.ZodType<unknown> }).element
+    if (Array.isArray(parsedJson) && element) {
+      const kept = parsedJson.filter((item) => element.safeParse(item).success)
+      const revalidated = this.schema.safeParse(kept)
+      if (revalidated.success) return { ok: true, data: revalidated.data }
+    }
+    return { ok: false }
+  }
+
   private readSyncUnsafe(): T {
     const filePath = this.resolveFilePath()
     if (!filePath) {
@@ -143,29 +210,44 @@ export class AtomicJsonStore<T> {
       return this.memoryValue
     }
 
+    const signature = statSignature(filePath)
+    if (signature && this.cache && this.cache.signature.mtimeMs === signature.mtimeMs && this.cache.signature.size === signature.size) {
+      return this.cache.value
+    }
+
     let raw: string
     try {
-      raw = readFileSync(filePath, 'utf8')
+      raw = readFileWithRetry(filePath)
     } catch (error) {
       if (isEnoent(error)) {
+        this.cache = undefined
         return this.createDefault()
       }
+      // A locked or unreadable file is not corruption: serve the last known value, or surface the error.
+      if (this.cache) return this.cache.value
+      throw error
+    }
+
+    let parsedJson: unknown
+    try {
+      parsedJson = JSON.parse(raw) as unknown
+    } catch {
+      // Only a JSON syntax error means the file itself is damaged.
       this.backupCorruptFile()
+      this.cache = undefined
       return this.createDefault()
     }
 
-    try {
-      const parsedJson = JSON.parse(raw) as unknown
-      const validated = this.schema.safeParse(parsedJson)
-      if (!validated.success) {
-        this.backupCorruptFile()
-        return this.createDefault()
-      }
-      return validated.data
-    } catch {
+    const validated = this.validate(parsedJson)
+    if (!validated.ok) {
       this.backupCorruptFile()
+      this.cache = undefined
       return this.createDefault()
     }
+    if (signature) {
+      this.cache = { signature, value: validated.data }
+    }
+    return validated.data
   }
 
   private writeSyncUnsafe(value: T): T {
@@ -193,6 +275,9 @@ export class AtomicJsonStore<T> {
       }
       throw error
     }
+
+    const signature = statSignature(filePath)
+    this.cache = signature ? { signature, value: validated } : undefined
 
     return validated
   }

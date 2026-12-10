@@ -18,10 +18,11 @@ export interface ToolsCatalogLike {
 
 const TOOL_CATEGORY_LABELS: readonly { readonly id: string; readonly label: string; readonly hints: readonly string[] }[] = [
   { id: 'shell', label: '命令执行', hints: ['shell', 'bash', 'exec', 'terminal', 'command', 'powershell', 'pwsh', 'cmd'] },
-  { id: 'file', label: '文件读写', hints: ['read', 'write', 'edit', 'file', 'glob', 'grep', 'notebook', 'patch'] },
-  { id: 'network', label: '网络访问', hints: ['fetch', 'http', 'url', 'browse', 'web'] },
+  { id: 'file', label: '文件读写', hints: ['read', 'write', 'edit', 'file', 'notebook', 'patch'] },
   { id: 'search', label: '搜索', hints: ['search', 'grep', 'glob'] },
-  { id: 'planning', label: '计划与待办', hints: ['plan', 'todo'] },
+  { id: 'code', label: '代码分析', hints: ['code', 'lint', 'ast', 'symbol', 'lsp'] },
+  { id: 'web', label: '网页与联网', hints: ['fetch', 'http', 'url', 'browse', 'web'] },
+  { id: 'plan', label: '计划与待办', hints: ['plan', 'todo'] },
   { id: 'media', label: '媒体生成', hints: ['image', 'video', 'audio', 'media'] },
   { id: 'interaction', label: '交互确认', hints: ['ask', 'question', 'confirm', 'approve'] },
   { id: 'agent', label: '任务调度', hints: ['agent', 'task', 'skill'] },

@@ -19,8 +19,9 @@ interface WorkCenterViewProps {
   readonly teams: readonly DigitalEmployeeTeam[]
   readonly imChannels: readonly DigitalEmployeeImChannel[]
   readonly imEvents: readonly ImInboundEventRecord[]
-  readonly onDispatchTask: (employeeId: string, prompt: string) => Promise<void>
+  readonly onDispatchTask: (employeeId: string, prompt: string, triggerId?: string) => Promise<void>
   readonly onRefreshIm: () => Promise<void>
+  readonly onOpenAutoTaskDetail?: (employeeId: string, triggerId: string) => void
   readonly onToast: (message: string, kind?: 'info' | 'success' | 'error') => void
 }
 
@@ -45,9 +46,13 @@ export function WorkCenterView({
   imEvents,
   onDispatchTask,
   onRefreshIm,
+  onOpenAutoTaskDetail,
   onToast,
 }: WorkCenterViewProps) {
   const [tab, setTab] = useState<WorkCenterTab>('triggers')
+  const [searchQuery, setSearchQuery] = useState('')
+  const [statusFilter, setStatusFilter] = useState<'all' | 'enabled' | 'disabled'>('all')
+  const [typeFilter, setTypeFilter] = useState<'all' | 'cron' | 'interval' | 'webhook'>('all')
   const [showCreateModal, setShowCreateModal] = useState(false)
   const [editingTask, setEditingTask] = useState<{
     employee: DigitalEmployeeProfile
@@ -159,7 +164,10 @@ export function WorkCenterView({
             {allTriggers.map(({ employee, trigger }) => (
               <div key={`${employee.id}-${trigger.id}`} className="emp-row-card">
                 <div className="emp-row-top">
-                  <div style={{ minWidth: 0 }}>
+                  <div
+                    style={{ minWidth: 0, cursor: onOpenAutoTaskDetail ? 'pointer' : undefined }}
+                    onClick={() => onOpenAutoTaskDetail?.(employee.id, trigger.id)}
+                  >
                     <div style={{ fontWeight: 500 }}>
                       {trigger.label || formatTriggerHumanSummary(trigger)}
                     </div>
@@ -192,6 +200,7 @@ export function WorkCenterView({
                         void onDispatchTask(
                           employee.id,
                           trigger.promptTemplate || `手动试跑：${trigger.label || trigger.id}`,
+                          trigger.id,
                         )
                       }
                     >

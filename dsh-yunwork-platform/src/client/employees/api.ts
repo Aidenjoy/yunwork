@@ -1,5 +1,7 @@
 import {
   YUNWORK_ROUTES,
+  type BoardSummary,
+  type BoardTaskItem,
   type DigitalEmployeeApprovalPolicy,
   type DigitalEmployeeImChannel,
   type DigitalEmployeeProfile,
@@ -16,10 +18,15 @@ import {
   type EmployeeMemoryCategory,
   type EmployeeMemoryEntry,
   type EmployeeMemoryProposal,
+  type FsBrowseErrorCode,
+  type FsBrowseListing,
+  type HumanActionItem,
   type ImChannelPlatform,
   type ImInboundEventRecord,
   type ImKeywordRoute,
+  type MemoryDiffResult,
   type MemoryProposalStatus,
+  type TaskDetailResponse,
   type TeamSopDraftResult,
   type YunworkConnectorsStatusResponse,
   type YunworkConnectorState,
@@ -160,6 +167,11 @@ export async function triggerTask(payload: {
   readonly employeeId: string
   readonly triggerId?: string
   readonly prompt?: string
+  readonly cwd?: string
+  readonly reuseSessionId?: string
+  readonly reuseTaskId?: string
+  readonly model?: string
+  readonly provider?: string
 }): Promise<{ readonly task: DigitalEmployeeTaskRun }> {
   return fetchHubJson<{ readonly task: DigitalEmployeeTaskRun }>(YUNWORK_ROUTES.taskTrigger, {
     method: 'POST',
@@ -167,10 +179,10 @@ export async function triggerTask(payload: {
   })
 }
 
-export async function cancelTask(taskId: string): Promise<{ readonly task: DigitalEmployeeTaskRun }> {
+export async function cancelTask(taskId: string, reason?: string): Promise<{ readonly task: DigitalEmployeeTaskRun }> {
   return fetchHubJson<{ readonly task: DigitalEmployeeTaskRun }>(YUNWORK_ROUTES.taskCancel, {
     method: 'POST',
-    body: JSON.stringify({ taskId }),
+    body: JSON.stringify({ taskId, ...(reason?.trim() ? { reason: reason.trim() } : {}) }),
   })
 }
 
@@ -555,5 +567,252 @@ export async function importTeamBundle(bundle: unknown): Promise<{
   return fetchHubJson(YUNWORK_ROUTES.employeeTeamImport, {
     method: 'POST',
     body: JSON.stringify({ bundle }),
+  })
+}
+
+export async function fetchEmployeeSessionMessages(params: {
+  readonly employeeId: string
+  readonly sessionId?: string
+  readonly taskId?: string
+}): Promise<{
+  readonly items: readonly import('../../shared.js').EmployeeSessionMessage[]
+  readonly pendingQuestion?: import('../../shared.js').EmployeePendingQuestion
+}> {
+  const qs = new URLSearchParams({ employeeId: params.employeeId })
+  if (params.sessionId) qs.set('sessionId', params.sessionId)
+  if (params.taskId) qs.set('taskId', params.taskId)
+  const data = await fetchHubJson<{
+    readonly items: readonly import('../../shared.js').EmployeeSessionMessage[]
+    readonly pendingQuestion?: import('../../shared.js').EmployeePendingQuestion
+  }>(`${YUNWORK_ROUTES.employeeSessionMessages}?${qs.toString()}`)
+  return {
+    items: data.items ?? [],
+    ...(data.pendingQuestion ? { pendingQuestion: data.pendingQuestion } : {}),
+  }
+}
+
+export async function answerEmployeeQuestion(payload: {
+  readonly taskId: string
+  readonly answers?: ReadonlyArray<{
+    readonly id: string
+    readonly selected: readonly string[]
+    readonly custom?: string
+  }>
+  readonly skipped?: boolean
+}): Promise<{ readonly ok: boolean }> {
+  return fetchHubJson(YUNWORK_ROUTES.employeeAnswerQuestion, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export async function fetchEmployeeModels(): Promise<import('../../shared.js').EmployeeModelsResponse> {
+  return fetchHubJson<import('../../shared.js').EmployeeModelsResponse>(YUNWORK_ROUTES.employeeModels)
+}
+
+/** Why a folder-browser request failed, including the machine code the route sent. */
+export type FsBrowseFailureCode = FsBrowseErrorCode | 'network-error' | 'unknown-error'
+
+/** The codes the folder-browser routes may answer with, for narrowing the wire value. */
+const FS_BROWSE_CODES: readonly FsBrowseErrorCode[] = [
+  'invalid-path',
+  'not-a-directory',
+  'directory-unreadable',
+  'invalid-name',
+  'exists',
+  'create-failed',
+]
+
+/**
+ * A folder-browser refusal.
+ *
+ * `fetchHubJson` collapses every failure into one `Error`, which loses the code
+ * the dialog needs to decide between "mark the path field" and "show the level
+ * as unreadable". These two routes are therefore read here, where the status and
+ * the `error.code` are still visible.
+ */
+export class FsBrowseRequestError extends Error {
+  readonly code: FsBrowseFailureCode
+
+  /**
+   * @param code - machine-readable reason, or the transport failure it was.
+   * @param message - sentence to show as-is.
+   */
+  constructor(code: FsBrowseFailureCode, message: string) {
+    super(message)
+    this.name = 'FsBrowseRequestError'
+    this.code = code
+  }
+}
+
+/**
+ * Narrow a wire value to the codes this client knows.
+ * @param raw - the `error.code` the route sent, if any.
+ * @returns the known code, or `unknown-error`.
+ */
+function asFsBrowseCode(raw: string | undefined): FsBrowseFailureCode {
+  if (raw === undefined) return 'unknown-error'
+  return FS_BROWSE_CODES.find((code) => code === raw) ?? 'unknown-error'
+}
+
+/**
+ * One folder-browser call, unwrapping the `{ result }` envelope and keeping the
+ * refusal code that {@link fetchHubJson} would have dropped.
+ * @param url - route, with the query string already attached.
+ * @param init - request options for POST bodies.
+ * @returns the route's `result`.
+ */
+async function requestFsBrowse<T>(url: string, init?: RequestInit): Promise<T> {
+  let res: Response
+  try {
+    res = await fetch(url, init)
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error)
+    throw new FsBrowseRequestError('network-error', `无法连接本地服务：${detail}`)
+  }
+  const rawText = await res.text()
+  let parsed: { result?: T; error?: { code?: string; message?: string } } | undefined
+  if (rawText.trim() !== '') {
+    try {
+      parsed = JSON.parse(rawText) as { result?: T; error?: { code?: string; message?: string } }
+    } catch {
+      throw new FsBrowseRequestError('unknown-error', `返回内容不是合法 JSON（HTTP ${res.status}）`)
+    }
+  }
+  if (!res.ok || parsed?.error !== undefined) {
+    const message = parsed?.error?.message?.trim()
+    throw new FsBrowseRequestError(
+      asFsBrowseCode(parsed?.error?.code),
+      message !== undefined && message !== '' ? message : `请求失败（HTTP ${res.status}）`,
+    )
+  }
+  if (parsed?.result === undefined) {
+    throw new FsBrowseRequestError('unknown-error', '本地服务没有返回文件夹内容')
+  }
+  return parsed.result
+}
+
+/**
+ * Read one level of directories.
+ * @param input - target directory (absent: the account's home), hidden policy and row bound.
+ * @returns the level, its breadcrumbs and the filesystem roots.
+ */
+export async function browseEmployeeDirectories(input: {
+  readonly path?: string
+  readonly includeHidden?: boolean
+  readonly limit?: number
+}): Promise<FsBrowseListing> {
+  const qs = new URLSearchParams()
+  if (input.path !== undefined && input.path.trim() !== '') qs.set('path', input.path.trim())
+  if (input.includeHidden === true) qs.set('includeHidden', 'true')
+  if (input.limit !== undefined) qs.set('limit', String(input.limit))
+  const suffix = qs.toString() === '' ? '' : `?${qs.toString()}`
+  return requestFsBrowse<FsBrowseListing>(`${YUNWORK_ROUTES.employeeFsBrowse}${suffix}`)
+}
+
+/**
+ * Create one child folder.
+ * @param input - the parent directory and the single name to create.
+ * @returns the absolute path of the created folder, as the Host reports it.
+ */
+export async function createEmployeeDirectory(input: {
+  readonly path: string
+  readonly name: string
+}): Promise<string> {
+  const res = await requestFsBrowse<{ readonly path?: string }>(YUNWORK_ROUTES.employeeFsMkdir, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(input),
+  })
+  return res.path ?? ''
+}
+
+export async function fetchBoardTasks(filter?: {
+  readonly q?: string
+  readonly status?: string
+  readonly source?: string
+  readonly assigneeId?: string
+  readonly range?: '7d' | '30d' | '90d' | 'all'
+}): Promise<{ readonly items: readonly BoardTaskItem[]; readonly summary: BoardSummary }> {
+  const qs = new URLSearchParams()
+  if (filter?.q) qs.set('q', filter.q)
+  if (filter?.status) qs.set('status', filter.status)
+  if (filter?.source) qs.set('source', filter.source)
+  if (filter?.assigneeId) qs.set('assigneeId', filter.assigneeId)
+  if (filter?.range) qs.set('range', filter.range)
+  const suffix = qs.toString() ? `?${qs.toString()}` : ''
+  return fetchHubJson<{ readonly items: readonly BoardTaskItem[]; readonly summary: BoardSummary }>(
+    `${YUNWORK_ROUTES.boardTasks}${suffix}`,
+  )
+}
+
+export async function fetchBoardSummary(): Promise<BoardSummary> {
+  return fetchHubJson<BoardSummary>(YUNWORK_ROUTES.boardSummary)
+}
+
+export async function fetchHumanActions(): Promise<{ readonly items: readonly HumanActionItem[] }> {
+  return fetchHubJson<{ readonly items: readonly HumanActionItem[] }>(YUNWORK_ROUTES.humanActions)
+}
+
+export async function ignoreHumanAction(id: string): Promise<{ readonly ok: boolean }> {
+  return fetchHubJson<{ readonly ok: boolean }>(YUNWORK_ROUTES.humanActionIgnore, {
+    method: 'POST',
+    body: JSON.stringify({ id }),
+  })
+}
+
+export async function fetchTaskDetail(taskId: string): Promise<TaskDetailResponse> {
+  return fetchHubJson<TaskDetailResponse>(
+    `${YUNWORK_ROUTES.taskDetail}?taskId=${encodeURIComponent(taskId)}`,
+  )
+}
+
+export async function fetchTriggerRuns(
+  triggerId: string,
+  limit = 20,
+  offset = 0,
+): Promise<{ readonly items: readonly DigitalEmployeeTaskRun[]; readonly total: number }> {
+  const qs = new URLSearchParams({
+    triggerId,
+    limit: String(limit),
+    offset: String(offset),
+  })
+  return fetchHubJson<{ readonly items: readonly DigitalEmployeeTaskRun[]; readonly total: number }>(
+    `${YUNWORK_ROUTES.taskTriggerRuns}?${qs.toString()}`,
+  )
+}
+
+export async function fetchMemoryVersions(
+  employeeId: string,
+  memoryId: string,
+): Promise<{ readonly items: readonly { readonly revisionId: string; readonly content: string; readonly title: string; readonly category: string; readonly enabled: boolean; readonly updatedAt: string; readonly reason?: string }[]; readonly currentRevisionId: string }> {
+  const qs = new URLSearchParams({ employeeId, memoryId })
+  return fetchHubJson(`${YUNWORK_ROUTES.employeeMemoryVersions}?${qs.toString()}`)
+}
+
+export async function fetchMemoryDiff(
+  employeeId: string,
+  memoryId: string,
+  fromRev: string,
+  toRev: string,
+): Promise<MemoryDiffResult> {
+  const qs = new URLSearchParams({ employeeId, memoryId, fromRev, toRev })
+  return fetchHubJson<MemoryDiffResult>(`${YUNWORK_ROUTES.employeeMemoryDiff}?${qs.toString()}`)
+}
+
+export async function fetchMemoryDocument(employeeId: string): Promise<{ readonly text: string }> {
+  return fetchHubJson<{ readonly text: string }>(
+    `${YUNWORK_ROUTES.employeeMemoryDocument}?employeeId=${encodeURIComponent(employeeId)}`,
+  )
+}
+
+export async function saveMemoryDocument(
+  employeeId: string,
+  text: string,
+  reason?: string,
+): Promise<{ readonly item: EmployeeMemoryEntry }> {
+  return fetchHubJson<{ readonly item: EmployeeMemoryEntry }>(YUNWORK_ROUTES.employeeMemoryDocument, {
+    method: 'POST',
+    body: JSON.stringify({ employeeId, text, reason }),
   })
 }

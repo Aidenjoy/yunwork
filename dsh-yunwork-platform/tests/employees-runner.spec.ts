@@ -12,6 +12,7 @@ import {
   type SessionControllerLike,
 } from '../src/host/employees/runner.js'
 import { EmployeeTaskStore } from '../src/host/employees/tasks.js'
+import { ensureEmployeeWorkspace } from '../src/host/employees/workspace.js'
 import type { AgentLike } from '../src/host/resources.js'
 
 const tempDirs: string[] = []
@@ -562,6 +563,7 @@ describe('DigitalEmployeeRuntime', () => {
     })
 
     const t1 = await runtime.triggerTask({ employeeId: employee.id, prompt: 'run nested' })
+    // No Workspace configured, so the session keeps the plain `{ cwd }` shape.
     expect(createSpy).toHaveBeenCalledWith({ cwd: os.homedir() })
 
     // Nested host event format: { type, seq, time, data }
@@ -597,7 +599,7 @@ describe('DigitalEmployeeRuntime', () => {
     expect(r1?.output).toBe('最终交付')
 
     // user-questions/request: active employee session auto-answers; normal session delegates to next()
-    const t2 = await runtime.triggerTask({ employeeId: employee.id, prompt: 'question test' })
+    const t2 = await runtime.triggerTask({ employeeId: employee.id, prompt: 'question test', triggerType: 'cron' })
     const nextQuestion = vi.fn(async () => ({ answers: [{ id: 'q1', selected: ['opt'] }] }))
     const autoAns = await runtime.handleUserQuestionRequest(
       { agent: { id: 'sess-nested-2' }, questions: [{ id: 'q1' }] },
@@ -618,6 +620,146 @@ describe('DigitalEmployeeRuntime', () => {
     const r2 = await runtime.taskStore.get(t2.id)
     expect(r2?.status).toBe('failed')
     expect(r2?.error).toContain('超时')
+
+    runtime.dispose()
+  })
+
+  it('holds interactive user-questions/request for manual tasks and resumes when answered', async () => {
+    const dir = makeTempDir()
+    const runtime = new DigitalEmployeeRuntime({ profileDir: dir })
+    const { employee } = await runtime.registry.save({
+      name: '问答员工',
+      roleTitle: '研发',
+    })
+
+    runtime.setSessionController({
+      create: async () => ({ sessionId: 'sess-q-1' }),
+      prompt: async () => ({ accepted: true }),
+    })
+
+    const task = await runtime.triggerTask({
+      employeeId: employee.id,
+      prompt: '帮我重构模块',
+      triggerType: 'manual',
+    })
+
+    const qPromise = runtime.handleUserQuestionRequest(
+      {
+        agent: { id: 'sess-q-1' },
+        questions: [
+          {
+            id: 'q-arch',
+            prompt: '请选择重构方案',
+            options: [{ id: 'opt-a', label: '方案 A' }],
+          } as { id: string },
+        ],
+      },
+      async () => ({ answers: [] }),
+    )
+
+    const pending = runtime.getPendingQuestion(task.id)
+    expect(pending?.taskId).toBe(task.id)
+    expect(pending?.questions[0]?.prompt).toBe('请选择重构方案')
+
+    const answered = runtime.answerUserQuestion({
+      taskId: task.id,
+      answers: [{ id: 'q-arch', selected: ['opt-a'], custom: '优先保证兼容性' }],
+    })
+    expect(answered).toBe(true)
+    expect(runtime.getPendingQuestion(task.id)).toBeUndefined()
+
+    const finalAns = await qPromise
+    expect(finalAns.answers[0]?.selected).toEqual(['opt-a'])
+    expect(finalAns.answers[0]?.custom).toBe('优先保证兼容性')
+
+    runtime.dispose()
+  })
+
+  it('files isolated sessions under the employee Workspace and forwards selected model via selectModel', async () => {
+    const dir = makeTempDir()
+    const runtime = new DigitalEmployeeRuntime({ profileDir: dir })
+    const { employee } = await runtime.registry.save({
+      name: '模型测试员',
+      roleTitle: '研发',
+    })
+
+    // Isolation is what keeps employee sessions out of the main sidebar, and it
+    // rides on `workspaceId` — `origin` is not part of the session contract.
+    runtime.setEmployeeWorkspaceId('ws-employee-iso')
+
+    const createSpy = vi.fn(async (_req: { workspaceId?: string; cwd?: string }) => ({ sessionId: 'sess-iso-1' }))
+    const selectModelSpy = vi.fn(async () => ({}))
+    const promptSpy = vi.fn(async () => ({ accepted: true as const }))
+
+    runtime.setSessionController({
+      create: createSpy,
+      selectModel: selectModelSpy,
+      prompt: promptSpy,
+    })
+
+    await runtime.triggerTask({
+      employeeId: employee.id,
+      prompt: '测试模型透传与隔离',
+      model: 'deepseek-v4.1-flash',
+      provider: 'yunwork',
+    })
+
+    expect(createSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ workspaceId: 'ws-employee-iso' }),
+    )
+    expect(createSpy.mock.calls[0]?.[0]).not.toHaveProperty('origin')
+    expect(selectModelSpy).toHaveBeenCalledWith({
+      sessionId: 'sess-iso-1',
+      provider: 'yunwork',
+      model: 'deepseek-v4.1-flash',
+    })
+
+    runtime.dispose()
+  })
+
+  it('sends only workspaceId when isolation is ready and falls back to cwd when it is not', async () => {
+    const dir = makeTempDir()
+    const runtime = new DigitalEmployeeRuntime({ profileDir: dir })
+    const { employee } = await runtime.registry.save({
+      name: '隔离分支员',
+      roleTitle: '研发',
+    })
+
+    const createSpy = vi.fn(async (_req: { workspaceId?: string; cwd?: string }) => ({
+      sessionId: `sess-branch-${createSpy.mock.calls.length}`,
+    }))
+    runtime.setSessionController({
+      create: createSpy,
+      prompt: async () => ({ accepted: true }),
+    })
+
+    const workspaceDir = path.join(dir, 'employees-workspace')
+
+    // Branch 1: no registry, so `ensureEmployeeWorkspace` yields undefined and the
+    // runtime keeps the old `{ cwd }` shape instead of failing the task.
+    const unavailable = await ensureEmployeeWorkspace({}, workspaceDir)
+    expect(unavailable).toBeUndefined()
+    runtime.setEmployeeWorkspaceId(unavailable)
+    await runtime.triggerTask({ employeeId: employee.id, prompt: '无 workspace' })
+    expect(createSpy).toHaveBeenLastCalledWith({ cwd: os.homedir() })
+
+    // Branch 2: isolation registered, so the session carries the Workspace id and
+    // nothing else — no `cwd`, and never an `origin` field.
+    const workspaceId = await ensureEmployeeWorkspace(
+      {
+        workspaceRegistry: {
+          resolveByPath: vi.fn(async () => undefined),
+          create: vi.fn(async () => ({ id: 'ws-employee-test' })),
+        },
+      },
+      workspaceDir,
+    )
+    expect(workspaceId).toBe('ws-employee-test')
+    runtime.setEmployeeWorkspaceId(workspaceId)
+    await runtime.triggerTask({ employeeId: employee.id, prompt: '有 workspace' })
+    expect(createSpy).toHaveBeenLastCalledWith({ workspaceId: 'ws-employee-test' })
+    expect(createSpy.mock.calls[1]?.[0]).not.toHaveProperty('cwd')
+    expect(createSpy.mock.calls[1]?.[0]).not.toHaveProperty('origin')
 
     runtime.dispose()
   })

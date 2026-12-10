@@ -16,9 +16,13 @@ import {
   filterTasks,
   formatDisplayTime,
   formatDraftSourceLabel,
+  formatDuration,
+  formatSecuritySeverity,
   formatTriggerHumanSummary,
+  matchRecommendedResources,
   parseShareBundleJson,
   summarizeTasks,
+  truncateMiddlePath,
   validateClientCronExpr,
 } from '../src/client/employees/helpers.js'
 import type { DigitalEmployeeTaskRun, EmployeeMemoryProposal } from '../src/shared.js'
@@ -187,5 +191,58 @@ describe('employees client helpers', () => {
     expect(formatTriggerHumanSummary({ type: 'cron', cronExpr: '0 * * * *' })).toBe('每小时')
     expect(formatTriggerHumanSummary({ type: 'interval', intervalMinutes: 30 })).toBe('每 30 分钟')
     expect(formatTriggerHumanSummary({ type: 'webhook' })).toBe('Webhook 触发')
+  })
+
+  it('matches only real host resources and never fabricates fake IDs', () => {
+    const hostSkills = [
+      { id: 'skill-react-perf', name: 'React 性能优化', description: '前端渲染优化' },
+      { id: 'skill-sql-audit', name: 'SQL 审计', description: '数据库慢查询分析' },
+    ]
+    const matched = matchRecommendedResources(
+      ['skill-react-perf', 'nonexistent-fake-slug', 'sql'],
+      hostSkills,
+    )
+    expect(matched.map((m) => m.id)).toEqual(['skill-react-perf', 'skill-sql-audit'])
+  })
+
+  it('formats task duration only when both timestamps exist and are ordered', () => {
+    const start = '2026-06-15T09:00:00.000Z'
+    const at = (seconds: number): string => new Date(Date.parse(start) + seconds * 1000).toISOString()
+
+    expect(formatDuration(undefined, at(10))).toBeNull()
+    expect(formatDuration(start, undefined)).toBeNull()
+    expect(formatDuration(at(10), start)).toBeNull()
+    expect(formatDuration('not-a-date', at(10))).toBeNull()
+
+    expect(formatDuration(start, at(0.5))).toBe('不到 1 秒')
+    expect(formatDuration(start, at(12))).toBe('12 秒')
+    expect(formatDuration(start, at(90))).toBe('1 分 30 秒')
+    expect(formatDuration(start, at(120))).toBe('2 分')
+    expect(formatDuration(start, at(3 * 3600))).toBe('3 小时')
+    expect(formatDuration(start, at(3 * 3600 + 30 * 60))).toBe('3 小时 30 分')
+  })
+
+  it('labels guard severities and hides ones it does not know', () => {
+    expect(formatSecuritySeverity('CRITICAL')).toBe('严重')
+    expect(formatSecuritySeverity('HIGH')).toBe('高')
+    expect(formatSecuritySeverity(' high ')).toBe('高')
+    expect(formatSecuritySeverity('MEDIUM')).toBe('中')
+    expect(formatSecuritySeverity('LOW')).toBe('低')
+    expect(formatSecuritySeverity(undefined)).toBeNull()
+    expect(formatSecuritySeverity('UNKNOWN')).toBeNull()
+  })
+
+  it('shortens a long path in the middle and keeps short ones intact', () => {
+    expect(truncateMiddlePath('', 28)).toBe('')
+    expect(truncateMiddlePath('  /root  ', 28)).toBe('/root')
+    expect(truncateMiddlePath('C:\\Users\\u\\Documents', 28)).toBe('C:\\Users\\u\\Documents')
+
+    expect(truncateMiddlePath('abcdefghijklmnopqrstuvwxyz', 10)).toBe('abcde…wxyz')
+
+    const long = 'C:\\Users\\ye.yang\\Documents\\projects\\yunwork-platform'
+    const short = truncateMiddlePath(long, 20)
+    expect(short).toHaveLength(20)
+    expect(short.startsWith('C:\\Users')).toBe(true)
+    expect(short.endsWith('-platform')).toBe(true)
   })
 })

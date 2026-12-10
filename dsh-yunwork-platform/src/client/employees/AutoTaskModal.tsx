@@ -5,6 +5,7 @@ import type {
   DigitalEmployeeTrigger,
 } from '../../shared.js'
 import { fetchImChannels, saveEmployee, type SaveEmployeeTriggerPayload } from './api.js'
+import { CronField } from './CronField.js'
 import {
   type AutoTaskFrequency,
   buildScheduleToTrigger,
@@ -365,12 +366,7 @@ export function AutoTaskModal({ employees, editing, onClose, onSaved }: AutoTask
                         {frequency === 'cron' && (
                           <div className="emp-form-field">
                             <label className="emp-form-label">Cron 表达式</label>
-                            <input
-                              className="emp-input"
-                              placeholder="0 9 * * 1-5"
-                              value={cronExpr}
-                              onChange={(e) => setCronExpr(e.target.value)}
-                            />
+                            <CronField value={cronExpr} onChange={setCronExpr} />
                           </div>
                         )}
                       </div>

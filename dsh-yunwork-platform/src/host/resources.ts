@@ -6,13 +6,94 @@ import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import tls from 'node:tls'
 import { inflateRawSync } from 'node:zlib'
-import type {
-  YunworkHubAttachment,
-  YunworkHubAttachmentsResponse,
-  YunworkResourceInstallResult,
-  YunworkResourceItem,
-  YunworkResourcesResponse,
+import {
+  sameResource,
+  type YunworkConnectorState,
+  type YunworkHubAttachment,
+  type YunworkHubAttachmentsResponse,
+  type YunworkResourceInstallResult,
+  type YunworkResourceItem,
+  type YunworkResourcesResponse,
 } from '../shared.js'
+
+export { sameResource }
+
+export interface ResolvedRecommendedSkill {
+  readonly requestedId: string
+  readonly matched: boolean
+  readonly item?: YunworkResourceItem
+  readonly statusLabel: '已就绪' | '未安装' | '推荐但未上架'
+}
+
+export interface ResolvedRecommendedConnector {
+  readonly requestedId: string
+  readonly matched: boolean
+  readonly item?: YunworkResourceItem | YunworkConnectorState
+  readonly statusLabel: '已连接' | '未连接' | '推荐但未上架'
+}
+
+export interface ResolvedRecommendedResult {
+  readonly skills: readonly ResolvedRecommendedSkill[]
+  readonly connectors: readonly ResolvedRecommendedConnector[]
+  readonly resolvedSkillIds: readonly string[]
+  readonly resolvedConnectorIds: readonly string[]
+}
+
+export function resolveRecommended(
+  skillIds: readonly string[],
+  connectorIds: readonly string[],
+  availableSkills: readonly YunworkResourceItem[],
+  availableConnectors: readonly (YunworkResourceItem | YunworkConnectorState)[],
+): ResolvedRecommendedResult {
+  const skills: ResolvedRecommendedSkill[] = []
+  const resolvedSkillIds: string[] = []
+  for (const reqId of skillIds) {
+    const match = availableSkills.find(
+      (s) => sameResource(s.id, reqId) || sameResource(s.name, reqId),
+    )
+    if (match) {
+      resolvedSkillIds.push(match.id)
+      skills.push({
+        requestedId: reqId,
+        matched: true,
+        item: match,
+        statusLabel: match.installed ? '已就绪' : '未安装',
+      })
+    } else {
+      skills.push({
+        requestedId: reqId,
+        matched: false,
+        statusLabel: '推荐但未上架',
+      })
+    }
+  }
+
+  const connectors: ResolvedRecommendedConnector[] = []
+  const resolvedConnectorIds: string[] = []
+  for (const reqId of connectorIds) {
+    const match = availableConnectors.find(
+      (c) => sameResource(c.id, reqId) || sameResource(c.name, reqId),
+    )
+    if (match) {
+      resolvedConnectorIds.push(match.id)
+      const isConnected = 'status' in match ? match.status === 'connected' : Boolean((match as YunworkResourceItem).installed)
+      connectors.push({
+        requestedId: reqId,
+        matched: true,
+        item: match,
+        statusLabel: isConnected ? '已连接' : '未连接',
+      })
+    } else {
+      connectors.push({
+        requestedId: reqId,
+        matched: false,
+        statusLabel: '推荐但未上架',
+      })
+    }
+  }
+
+  return { skills, connectors, resolvedSkillIds, resolvedConnectorIds }
+}
 
 export interface SettingsMutator {
   describe(options?: { readonly redactSecrets?: boolean }): ReadonlyArray<{ readonly ns: string; readonly user?: unknown; readonly value?: unknown }>
@@ -925,8 +1006,30 @@ export class YunworkResourcesService {
     writeFileSync(p, JSON.stringify([...set], null, 2), 'utf8')
   }
 
-  private isInstalled (item: YunworkResourceItem, manifest: Set<string>): boolean {
-    if (manifest.has(item.id)) return true
+  private buildInstalledSnapshot (): {
+    readonly manifest: Set<string>
+    readonly servers: Record<string, unknown> | undefined
+    readonly experts: readonly InstalledExpertRecord[]
+    readonly profileDir: string | undefined
+  } {
+    const manifest = this.readManifest()
+    const entry = this.settings.describe({ redactSecrets: true }).find(e => e.ns === 'mcp-manager')
+    const servers = ((entry?.user ?? entry?.value) as { servers?: Record<string, unknown> } | undefined)?.servers
+    const experts = this.readExperts()
+    const profileDir = this.profileDir()
+    return { manifest, servers, experts, profileDir }
+  }
+
+  private isInstalled (
+    item: YunworkResourceItem,
+    snapshot: {
+      readonly manifest: Set<string>
+      readonly servers: Record<string, unknown> | undefined
+      readonly experts: readonly InstalledExpertRecord[]
+      readonly profileDir: string | undefined
+    },
+  ): boolean {
+    if (snapshot.manifest.has(item.id)) return true
     let safeId: string
     try {
       safeId = sanitizeResourceId(item.id)
@@ -934,14 +1037,60 @@ export class YunworkResourcesService {
       return false
     }
     if (item.kind === 'connector') {
-      const entry = this.settings.describe({ redactSecrets: true }).find(e => e.ns === 'mcp-manager')
-      const servers = ((entry?.user ?? entry?.value) as { servers?: Record<string, unknown> } | undefined)?.servers
-      return Boolean(servers && Object.prototype.hasOwnProperty.call(servers, safeId))
+      return Boolean(snapshot.servers && Object.prototype.hasOwnProperty.call(snapshot.servers, safeId))
     }
-    const dir = this.profileDir()
-    if (!dir) return false
-    if (item.kind === 'skill') return existsSync(join(dir, 'skills', safeId, 'SKILL.md'))
-    return this.readExperts().some(e => e.id === item.id || e.safeId === safeId)
+    if (!snapshot.profileDir) return false
+    if (item.kind === 'skill') return existsSync(join(snapshot.profileDir, 'skills', safeId, 'SKILL.md'))
+    return snapshot.experts.some(e => e.id === item.id || e.safeId === safeId)
+  }
+
+  private annotateResourceItem (item: YunworkResourceItem, installed: boolean): YunworkResourceItem {
+    if (item.kind !== 'connector') {
+      return { ...item, installed }
+    }
+    const servers = item.servers ?? []
+    const hasHttpUrl = servers.some(s => typeof s.url === 'string' && /^https?:\/\//i.test(s.url.trim()))
+    if (servers.length > 0 && !hasHttpUrl) {
+      const hasStdio = servers.some(s => (s.transport ?? '').toLowerCase() === 'stdio')
+      return {
+        ...item,
+        installed,
+        requiresConfig: true,
+        configHint: hasStdio
+          ? '该连接器为 stdio 本地命令模式，需在配置中填写命令与参数'
+          : '该连接器缺少 HTTP(S) 服务地址，需手动配置或授权',
+      }
+    }
+    return { ...item, installed }
+  }
+
+  private deduplicateConnectors (items: readonly YunworkResourceItem[]): YunworkResourceItem[] {
+    const out: YunworkResourceItem[] = []
+    const indexByNorm = new Map<string, number>()
+    for (const item of items) {
+      if (item.kind !== 'connector') {
+        out.push(item)
+        continue
+      }
+      let key: string
+      try {
+        key = sanitizeResourceId(item.id).toLowerCase()
+      } catch {
+        key = item.id.toLowerCase()
+      }
+      // Also collapse *-cli / connector:* variants via sameResource
+      const existingIdx = indexByNorm.get(key) ?? out.findIndex(o => o.kind === 'connector' && sameResource(o.id, item.id))
+      if (existingIdx >= 0) {
+        const prev = out[existingIdx]!
+        if (!prev.installed && item.installed) {
+          out[existingIdx] = item
+        }
+      } else {
+        indexByNorm.set(key, out.length)
+        out.push(item)
+      }
+    }
+    return out
   }
 
   private listLocalInstalled (kind?: string): YunworkResourceItem[] {
@@ -1107,10 +1256,20 @@ export class YunworkResourcesService {
       this.cache.set(key, { expiresAt: Date.now() + MAX_CACHE_TTL_MS, data: raw })
     }
 
-    const manifest = this.readManifest()
+    const snapshot = this.buildInstalledSnapshot()
+    const annotated = raw.items.map(item => this.annotateResourceItem(item, this.isInstalled(item, snapshot)))
+    const deduped = this.deduplicateConnectors(annotated)
+    if (query.installed === false) {
+      const cloudOnly = deduped.filter(item => !item.installed)
+      const removedCount = deduped.length - cloudOnly.length
+      return {
+        total: Math.max(cloudOnly.length, raw.total - removedCount),
+        items: cloudOnly,
+      }
+    }
     return {
       total: raw.total,
-      items: raw.items.map(item => ({ ...item, installed: this.isInstalled(item, manifest) })),
+      items: deduped,
     }
   }
 

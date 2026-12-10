@@ -1,17 +1,13 @@
-const HUB_STYLES = `
+export const HUB_STYLES = `
 .yunHubPage {
   display: flex;
   flex-direction: column;
   width: 100%;
   height: 100%;
   min-height: 0;
+  box-sizing: border-box;
   background: var(--dsw-alias-bg-base, var(--dsw-alias-bg-layer-1));
   color: var(--dsw-alias-label-primary);
-  -webkit-app-region: no-drag;
-}
-
-html[data-platform='darwin'] .yunHubPage {
-  padding-top: max(12px, env(safe-area-inset-top, 0px));
 }
 
 .yunHubHeader {
@@ -20,6 +16,35 @@ html[data-platform='darwin'] .yunHubPage {
   justify-content: space-between;
   padding: 16px 24px 12px;
   border-bottom: 1px solid var(--dsw-alias-border-l2);
+}
+
+/* macOS hiddenInset titlebar: the window's top strip — traffic lights on the
+   left, the shell.leading controls beside them — is painted inside the page's
+   own top edge, and AppFrame publishes its height on the root as
+   --dsh-frame-top-clearance (48px, the same in both sidebar states). The head
+   row takes that inset so its first line lands below the lights instead of
+   under them. Windows adds nothing: the frame already pads every column by
+   --dsh-windows-titlebar-height, so a second inset would double the caption. */
+html[data-platform='darwin'] .yunHubHeader {
+  padding-top: calc(16px + var(--dsh-frame-top-clearance, 48px));
+  /* Declared as well as marked: the mark gives the shell the row's geometry, and
+     this declaration keeps the row draggable even if the mark is ever dropped. */
+  -webkit-app-region: drag;
+}
+
+/* Every control inside that head row opts out of the window drag; the row's
+   remaining blank space keeps dragging the window. ui-web base.css already
+   subtracts buttons and inputs inside a [data-window-drag] box, so this only
+   pins the wrappers that merely hold them (and the toolbar below the row). */
+.yunHubHeaderActions,
+.yunHubToolbar,
+.yunHubTabs,
+.yunHubSearchRow,
+.yunHubDrawer,
+.yunHubDrawerMask,
+.yunConnectorModalMask,
+.yunConnectorModal {
+  -webkit-app-region: no-drag;
 }
 
 .yunHubHeader h1 {
@@ -116,12 +141,16 @@ html[data-platform='darwin'] .yunHubPage {
   justify-content: space-between;
   gap: 12px;
   padding: 14px;
-  border-radius: var(--dsw-radius-lg, 12px);
+  /* --dsw-radius-lg is 16px in this theme, so the old lg-with-12px-fallback
+     resolved to twice the intended corner and no card matched the 12px of the
+     dialogs it opens. --dsw-radius-md is the 12px step. */
+  border-radius: var(--dsw-radius-md, 12px);
   border: 1px solid var(--dsw-alias-border-l2);
   background: var(--dsw-alias-card-fill, var(--dsw-alias-bg-layer-2));
   color: var(--dsw-alias-label-primary);
   cursor: pointer;
-  transition: border-color 0.15s ease, background 0.15s ease;
+  transition: border-color var(--ds-transition-duration) var(--ds-ease-in-out),
+    background var(--ds-transition-duration) var(--ds-ease-in-out);
 }
 
 .yunHubCard:hover {
@@ -192,7 +221,12 @@ html[data-platform='darwin'] .yunHubPage {
   border-left: 1px solid var(--dsw-alias-border-l2);
   display: flex;
   flex-direction: column;
-  box-shadow: var(--dsw-elevation-panel);
+  /* Derived from the mask token rather than --dsw-elevation-panel: the panel
+     token is a 3%/2% whisper tuned for in-flow cards, which left the drawer
+     edge-less against the dimmed page. 22% of 48% black = 10.6%, QoderWake's
+     dialog keyline. */
+  box-shadow: 0 12px 32px color-mix(in srgb, var(--dsw-alias-bg-mask-3) 22%, transparent),
+    0 2px 6px color-mix(in srgb, var(--dsw-alias-bg-mask-3) 13%, transparent);
 }
 
 .yunHubDrawerHead {
@@ -334,11 +368,12 @@ html[data-platform='darwin'] .yunHubPage {
   flex-direction: column;
   gap: 14px;
   padding: 18px 0 20px;
-  border-radius: var(--dsw-radius-lg, 14px);
+  border-radius: var(--dsw-radius-md, 12px);
   border: 1px solid var(--dsw-alias-border-l2);
   background: var(--dsw-alias-bg-layer-2, var(--dsw-alias-bg-layer-1));
   color: var(--dsw-alias-label-primary);
-  box-shadow: var(--dsw-elevation-panel);
+  box-shadow: 0 12px 32px color-mix(in srgb, var(--dsw-alias-bg-mask-3) 22%, transparent),
+    0 2px 6px color-mix(in srgb, var(--dsw-alias-bg-mask-3) 13%, transparent);
   pointer-events: auto;
   -webkit-app-region: no-drag;
 }
@@ -470,11 +505,12 @@ html[data-platform='darwin'] .yunHubPage {
   flex-direction: column;
   gap: 2px;
   padding: 6px;
-  border-radius: var(--dsw-radius-lg, 12px);
+  border-radius: var(--dsw-radius-md, 12px);
   border: 1px solid var(--dsw-alias-border-l2);
   background: var(--dsw-alias-bg-layer-2, var(--dsw-alias-bg-layer-1));
   color: var(--dsw-alias-label-primary);
-  box-shadow: var(--dsw-elevation-panel);
+  box-shadow: 0 12px 32px color-mix(in srgb, var(--dsw-alias-bg-mask-3) 22%, transparent),
+    0 2px 6px color-mix(in srgb, var(--dsw-alias-bg-mask-3) 13%, transparent);
 }
 
 .yunCascadeRightCard {
@@ -484,11 +520,12 @@ html[data-platform='darwin'] .yunHubPage {
   max-height: min(420px, calc(100vh - 160px));
   display: flex;
   flex-direction: column;
-  border-radius: var(--dsw-radius-lg, 12px);
+  border-radius: var(--dsw-radius-md, 12px);
   border: 1px solid var(--dsw-alias-border-l2);
   background: var(--dsw-alias-bg-layer-2, var(--dsw-alias-bg-layer-1));
   color: var(--dsw-alias-label-primary);
-  box-shadow: var(--dsw-elevation-panel);
+  box-shadow: 0 12px 32px color-mix(in srgb, var(--dsw-alias-bg-mask-3) 22%, transparent),
+    0 2px 6px color-mix(in srgb, var(--dsw-alias-bg-mask-3) 13%, transparent);
   overflow: hidden;
 }
 
@@ -506,7 +543,7 @@ html[data-platform='darwin'] .yunHubPage {
   font-size: 13px;
   cursor: pointer;
   text-align: left;
-  transition: background 0.12s ease;
+  transition: background var(--ds-transition-duration) var(--ds-ease-in-out);
 }
 
 .yunCascadeNavItem:hover,
@@ -676,6 +713,48 @@ html[data-platform='darwin'] .yunHubPage {
   text-align: center;
   font-size: 12px;
   color: var(--dsw-alias-label-secondary);
+}
+
+/* ── Window chrome safe area for fixed overlays ───────────────────────────
+   A drawer or modal is viewport-anchored, so it does not inherit the frame's
+   caption padding the way in-flow content does: it has to subtract the native
+   chrome itself, or its top-right close button lands exactly on the Windows
+   ─ □ × buttons and its head lands on the macOS traffic lights. Both offsets
+   come from the host shell (preload-windows.ts publishes the caption height,
+   AppFrame publishes the macOS clearance); the web shell publishes neither and
+   keeps the overlay flush with its own viewport. */
+.yunHubDrawerMask,
+.yunConnectorModalMask {
+  box-sizing: border-box;
+  /* The drawer sits flush under the chrome; the centred dialog keeps its own
+     24px breathing room on top of the same clearance. */
+  padding-top: var(--yun-overlay-top, 0px);
+}
+
+.yunConnectorModalMask {
+  padding-top: calc(24px + var(--yun-overlay-top, 0px));
+}
+
+/* The dialog rides inside that padded box, so it must not grow back over it. */
+.yunConnectorModal {
+  max-height: 100%;
+  overflow-y: auto;
+}
+
+html[data-windows-titlebar] .yunHubDrawerMask,
+html[data-windows-titlebar] .yunConnectorModalMask {
+  --yun-overlay-top: var(--dsh-windows-titlebar-height, 40px);
+}
+
+html[data-platform='darwin'] .yunHubDrawerMask,
+html[data-platform='darwin'] .yunConnectorModalMask {
+  --yun-overlay-top: var(--dsh-frame-top-clearance, 48px);
+}
+
+/* Fullscreen hides both native chrome rows, so the reserved band goes to zero
+   and the drawer keeps the window's full height. */
+html[data-fullscreen] :is(.yunHubDrawerMask, .yunConnectorModalMask) {
+  --yun-overlay-top: 0px;
 }
 `
 

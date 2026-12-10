@@ -8,6 +8,7 @@ import type {
   DigitalEmployeeTemplate,
   EmployeeDraftResult,
   EmployeeMemoryProposal,
+  HumanActionItem,
   ImInboundEventRecord,
   YunworkConnectorState,
   YunworkResourceItem,
@@ -22,6 +23,7 @@ import {
   fetchEmployeeTeams,
   fetchEmployeesState,
   fetchImChannels,
+  fetchHumanActions,
   fetchImEvents,
   fetchInstalledExperts,
   fetchInstalledSkills,
@@ -29,24 +31,40 @@ import {
   fetchMemoryProposals,
   fetchTasks,
   fetchTeamRuns,
+  ignoreHumanAction,
   importEmployeeBundle,
   resolveMemoryProposal,
   retryTask,
   saveEmployee,
   triggerTask,
+  triggerTeamRun,
   confirmTeamRun,
 } from './api.js'
+import { AutoTaskDetail } from './AutoTaskDetail.js'
 import { EmployeeDirectoryView } from './EmployeeDirectoryView.js'
 import { EmployeeEditorModal } from './EmployeeEditorModal.js'
 import { EMPLOYEES_CSS } from './employees-styles.js'
+import { matchRecommendedResources } from './helpers.js'
+import { HumanActionsView } from './HumanActionsView.js'
 import { RecruitmentMarketView } from './RecruitmentMarketView.js'
 import { ResourcesView } from './ResourcesView.js'
+import { RoleAvatar, inferRoleKey } from './RoleAvatar.js'
 import { ShareBundleModal } from './ShareBundleModal.js'
+import { TaskDetailView } from './TaskDetailView.js'
 import { TeamsView } from './TeamsView.js'
 import { WorkCenterView } from './WorkCenterView.js'
 import { WorkManagementView } from './WorkManagementView.js'
 
-type NavTab = 'work' | 'work-center' | 'directory' | 'market' | 'teams' | 'resources'
+type NavTab =
+  | 'work'
+  | 'human-actions'
+  | 'work-center'
+  | 'directory'
+  | 'market'
+  | 'teams'
+  | 'resources'
+  | 'task-detail'
+  | 'auto-task-detail'
 
 function NavIcon({ kind }: { kind: NavTab }) {
   const props = {
@@ -102,6 +120,7 @@ function NavIcon({ kind }: { kind: NavTab }) {
         </svg>
       )
     case 'resources':
+    default:
       return (
         <svg {...props}>
           <polygon points="12 2 2 7 12 12 22 7 12 2" />
@@ -139,7 +158,12 @@ export function EmployeesPanel({
 }) {
   const [activeTab, setActiveTab] = useState<NavTab>('work')
   const [selectedEmployeeId, setSelectedEmployeeId] = useState<string | null>(null)
+  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null)
   const [selectedTeamId, setSelectedTeamId] = useState<string | null>(null)
+  const [detailTaskId, setDetailTaskId] = useState<string | null>(null)
+  const [directoryManageTab, setDirectoryManageTab] = useState<'memory' | null>(null)
+  const [detailAutoTask, setDetailAutoTask] = useState<{ employeeId: string; triggerId: string } | null>(null)
+  const [humanActions, setHumanActions] = useState<readonly HumanActionItem[]>([])
 
   const [employees, setEmployees] = useState<readonly DigitalEmployeeProfile[]>([])
   const [tasks, setTasks] = useState<readonly DigitalEmployeeTaskRun[]>([])
@@ -196,6 +220,7 @@ export function EmployeesPanel({
         proposals,
         channelsRes,
         events,
+        humanRes,
       ] = await Promise.all([
         fetchEmployeesState(),
         fetchTasks().catch(() => []),
@@ -208,6 +233,7 @@ export function EmployeesPanel({
         fetchMemoryProposals().catch(() => []),
         fetchImChannels().catch(() => ({ items: [], bridgePrefix: '' })),
         fetchImEvents({ limit: 30 }).catch(() => []),
+        fetchHumanActions().catch(() => ({ items: [] })),
       ])
       setEmployees(state.employees ?? [])
       setTasks(taskList)
@@ -219,6 +245,7 @@ export function EmployeesPanel({
       setConnectors(connectorList)
       setInstalledTeams(teamPresets)
       setMemoryProposals(proposals)
+      setHumanActions(humanRes.items ?? [])
       setImChannels(channelsRes.items ?? [])
       setImEvents(events)
     } catch (err) {
@@ -248,10 +275,16 @@ export function EmployeesPanel({
     return () => window.clearInterval(timer)
   }, [hasActiveWork, refreshAll])
 
-  const switchTab = (tab: NavTab, employeeId: string | null = null, teamId: string | null = null) => {
+  const switchTab = (
+    tab: NavTab,
+    employeeId: string | null = null,
+    teamId: string | null = null,
+    taskId: string | null = null,
+  ) => {
     setActiveTab(tab)
     setSelectedEmployeeId(employeeId)
     setSelectedTeamId(teamId)
+    setSelectedTaskId(taskId)
     void refreshAll(true)
   }
 
@@ -290,143 +323,118 @@ export function EmployeesPanel({
     <div className="emp-root">
       <style>{EMPLOYEES_CSS}</style>
 
-      {/* Left Navigation */}
-      <aside className="emp-nav">
-        <div className="emp-nav-brand">
-          <span className="emp-nav-brand-title">数字员工</span>
-          <span className="emp-nav-brand-badge">Workspace</span>
-        </div>
-
-        <div className="emp-nav-group">
-          <div className="emp-nav-group-label">工作管理</div>
+      {/* Top Horizontal Navigation (54px) */}
+      <header className="emp-topbar" data-window-drag>
+        <div className="emp-topbar-left">
+          <div className="emp-topbar-brand">
+            <EmployeesPanelIcon size={18} />
+            <span>云大师</span>
+          </div>
+          <nav className="emp-topbar-tabs" aria-label="数字员工导航">
           <button
             type="button"
-            className={`emp-nav-item ${activeTab === 'work' ? 'active' : ''}`}
+            className={`emp-topbar-tab ${activeTab === 'work' ? 'active' : ''}`}
             onClick={() => switchTab('work')}
           >
-            <span className="emp-nav-item-left">
-              <NavIcon kind="work" />
-              <span className="emp-nav-item-text">工作台</span>
-            </span>
+            <NavIcon kind="work" />
+            <span>工作台</span>
+          </button>
+          <button
+            type="button"
+            className={`emp-topbar-tab ${activeTab === 'human-actions' ? 'active' : ''}`}
+            onClick={() => switchTab('human-actions')}
+          >
+            <span>待人工处理</span>
             {inboxCount > 0 && <span className="emp-nav-badge">{inboxCount}</span>}
           </button>
           <button
             type="button"
-            className={`emp-nav-item ${activeTab === 'work-center' ? 'active' : ''}`}
+            className={`emp-topbar-tab ${activeTab === 'work-center' ? 'active' : ''}`}
             onClick={() => switchTab('work-center')}
           >
-            <span className="emp-nav-item-left">
-              <NavIcon kind="work-center" />
-              <span className="emp-nav-item-text">自主工作</span>
-            </span>
+            <NavIcon kind="work-center" />
+            <span>自主工作</span>
           </button>
-        </div>
-
-        <div className="emp-nav-group">
-          <div className="emp-nav-group-label">员工资源</div>
           <button
             type="button"
-            className={`emp-nav-item ${
-              activeTab === 'directory' && !selectedEmployeeId ? 'active' : ''
-            }`}
+            className={`emp-topbar-tab ${activeTab === 'directory' ? 'active' : ''}`}
             onClick={() => switchTab('directory', null)}
           >
-            <span className="emp-nav-item-left">
-              <NavIcon kind="directory" />
-              <span className="emp-nav-item-text">数字员工</span>
-            </span>
+            <NavIcon kind="directory" />
+            <span>数字员工</span>
             <span className="emp-nav-count">{employees.length}</span>
           </button>
           <button
             type="button"
-            className={`emp-nav-item ${activeTab === 'market' ? 'active' : ''}`}
+            className={`emp-topbar-tab ${activeTab === 'market' ? 'active' : ''}`}
             onClick={() => switchTab('market')}
           >
-            <span className="emp-nav-item-left">
-              <NavIcon kind="market" />
-              <span className="emp-nav-item-text">招聘市场</span>
-            </span>
+            <NavIcon kind="market" />
+            <span>招聘市场</span>
           </button>
           <button
             type="button"
-            className={`emp-nav-item ${activeTab === 'teams' ? 'active' : ''}`}
+            className={`emp-topbar-tab ${activeTab === 'teams' ? 'active' : ''}`}
             onClick={() => switchTab('teams')}
           >
-            <span className="emp-nav-item-left">
-              <NavIcon kind="teams" />
-              <span className="emp-nav-item-text">群组与流程</span>
-            </span>
+            <NavIcon kind="teams" />
+            <span>群组与流程</span>
             <span className="emp-nav-count">{teams.length}</span>
           </button>
           <button
             type="button"
-            className={`emp-nav-item ${activeTab === 'resources' ? 'active' : ''}`}
+            className={`emp-topbar-tab ${activeTab === 'resources' ? 'active' : ''}`}
             onClick={() => switchTab('resources')}
           >
-            <span className="emp-nav-item-left">
-              <NavIcon kind="resources" />
-              <span className="emp-nav-item-text">能力与资源</span>
-            </span>
+            <NavIcon kind="resources" />
+            <span>能力与资源</span>
           </button>
+        </nav>
         </div>
 
-        {employees.length > 0 && (
-          <>
-            <div className="emp-nav-divider" />
-            <div className="emp-nav-group">
-              <div className="emp-nav-group-label">员工 ({employees.length})</div>
-              <div className="emp-nav-quick-list">
-                {employees.slice(0, 8).map((emp) => {
-                  const busy = tasks.some(
-                    (t) => t.employeeId === emp.id && t.status === 'running',
-                  )
-                  return (
-                    <button
-                      key={emp.id}
-                      type="button"
-                      className={`emp-nav-item ${
-                        activeTab === 'directory' && selectedEmployeeId === emp.id
-                          ? 'active'
-                          : ''
-                      }`}
-                      onClick={() => switchTab('directory', emp.id)}
-                    >
-                      <span className="emp-nav-item-left">
-                        <span
-                          className={`emp-nav-dot ${
-                            busy ? 'busy' : emp.enabled ? 'online' : ''
-                          }`}
-                        />
-                        <span className="emp-nav-item-text">{emp.name}</span>
-                      </span>
-                    </button>
-                  )
-                })}
-              </div>
-            </div>
-          </>
-        )}
-
-        {teams.length > 0 && (
-          <div className="emp-nav-group">
-            <div className="emp-nav-group-label">群组 ({teams.length})</div>
-            <div className="emp-nav-quick-list">
-              {teams.slice(0, 5).map((team) => (
+        <div className="emp-topbar-right">
+          {employees.length > 0 && (() => {
+            const activeEmp =
+              activeTab === 'directory' && selectedEmployeeId
+                ? employees.find((e) => e.id === selectedEmployeeId)
+                : undefined
+            return (
+              <div className="emp-topbar-emp-wrap">
                 <button
-                  key={team.id}
                   type="button"
-                  className="emp-nav-item"
-                  onClick={() => switchTab('teams')}
+                  className="emp-topbar-emp-btn"
+                  title="快速切换数字员工"
                 >
-                  <span className="emp-nav-item-left">
-                    <span className="emp-nav-item-text">{team.name}</span>
-                  </span>
+                  {activeEmp ? (
+                    <>
+                      <RoleAvatar roleKey={inferRoleKey(activeEmp)} name={activeEmp.name} size="sm" />
+                      <span>{activeEmp.name}</span>
+                    </>
+                  ) : (
+                    <span>切换员工 ▾</span>
+                  )}
                 </button>
-              ))}
-            </div>
-          </div>
-        )}
-      </aside>
+                <select
+                  className="emp-topbar-emp-select"
+                  aria-label="快速切换员工"
+                  value={activeEmp?.id ?? ''}
+                  onChange={(e) => {
+                    const id = e.target.value
+                    if (id) switchTab('directory', id)
+                  }}
+                >
+                  <option value="">切换员工…</option>
+                  {employees.map((emp) => (
+                    <option key={emp.id} value={emp.id}>
+                      {emp.name}（{emp.roleTitle}）
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )
+          })()}
+        </div>
+      </header>
 
       {/* Main Content */}
       <main className="emp-main">
@@ -476,36 +484,155 @@ export function EmployeesPanel({
                 await refreshAll(true)
               }}
               onOpenSession={onOpenSession}
+              onOpenEmployeeTask={(empId, taskId) => switchTab('directory', empId, null, taskId)}
+              onTriggerTeamRun={async (teamId, goal) => {
+                await triggerTeamRun({ teamId, goal })
+                showToast('已发起群组协作任务', 'success')
+                await refreshAll(true)
+              }}
+              onOpenTaskDetail={(tid) => {
+                setDetailTaskId(tid)
+                setActiveTab('task-detail')
+              }}
               onNavigate={(tab) => switchTab(tab)}
               onCopySessionId={handleCopySessionId}
             />
-          ) : activeTab === 'work-center' ? (
+          ) : activeTab === 'human-actions' ? (
+            <HumanActionsView
+              items={humanActions}
+              onApproveTask={async (taskId, approved) => {
+                await approveTask({ taskId, decision: approved ? 'approved' : 'rejected' })
+                showToast(approved ? '已批准继续执行' : '已拒绝并终止', 'info')
+                await refreshAll(true)
+              }}
+              onConfirmTeamRun={async (runId, approved) => {
+                await confirmTeamRun({ runId, decision: approved ? 'approve' : 'reject' })
+                showToast(approved ? '已确认继续执行' : '已取消群组运行', 'success')
+                await refreshAll(true)
+              }}
+              onResolveProposal={async (proposalId, decision) => {
+                await resolveMemoryProposal({
+                  proposalId,
+                  decision: decision === 'approved' ? 'accept' : 'dismiss',
+                })
+                showToast(decision === 'approved' ? '已采纳记忆提案' : '已忽略记忆提案', 'success')
+                await refreshAll(true)
+              }}
+              onIgnore={async (id) => {
+                await ignoreHumanAction(id)
+                setHumanActions((prev) => prev.filter((item) => item.id !== id))
+                showToast('已忽略该待办', 'info')
+              }}
+              onOpenTaskDetail={(tid) => {
+                setDetailTaskId(tid)
+                setActiveTab('task-detail')
+              }}
+              onOpenEmployeeChat={(empId, tid) => {
+                setDirectoryManageTab(null)
+                switchTab('directory', empId, null, tid ?? null)
+              }}
+              onOpenEmployeeMemory={(empId) => {
+                setDirectoryManageTab('memory')
+                switchTab('directory', empId, null, null)
+              }}
+            />
+          ) : activeTab === 'task-detail' && detailTaskId ? (
+            <TaskDetailView
+              taskId={detailTaskId}
+              onBack={() => setActiveTab('work')}
+              onRetryTask={async (tid) => {
+                await retryTask(tid)
+                showToast('已重新派发任务', 'success')
+                await refreshAll(true)
+              }}
+              onCancelTask={async (tid, reason) => {
+                await cancelTask(tid, reason)
+                showToast('任务已取消', 'info')
+                await refreshAll(true)
+              }}
+              onOpenEmployeeChat={(empId, tid) => switchTab('directory', empId, null, tid)}
+            />
+          ) : activeTab === 'auto-task-detail' && detailAutoTask ? (() => {
+            const emp = employees.find((e) => e.id === detailAutoTask.employeeId)
+            const trg = emp?.triggers.find((t) => t.id === detailAutoTask.triggerId)
+            if (!emp || !trg) {
+              return (
+                <div className="emp-container">
+                  <button type="button" className="emp-btn emp-btn-sm" onClick={() => setActiveTab('work-center')}>
+                    ← 返回自主工作
+                  </button>
+                  <div className="emp-empty" style={{ marginTop: 16 }}>该自动任务已不存在。</div>
+                </div>
+              )
+            }
+            return (
+              <AutoTaskDetail
+                employee={emp}
+                trigger={trg}
+                onBack={() => setActiveTab('work-center')}
+                onToggleEnabled={async () => {
+                  const nextTriggers = emp.triggers.map((t) =>
+                    t.id === trg.id ? { ...t, enabled: !t.enabled } : t,
+                  )
+                  await saveEmployee({ ...emp, triggers: nextTriggers })
+                  await refreshAll(true)
+                }}
+                onRunNow={async () => {
+                  await triggerTask({
+                    employeeId: emp.id,
+                    triggerId: trg.id,
+                    prompt: trg.promptTemplate || `手动试跑：${trg.label || trg.id}`,
+                  })
+                  showToast('已触发试跑任务', 'success')
+                  await refreshAll(true)
+                }}
+                onEdit={() => setActiveTab('work-center')}
+                onDelete={() => setActiveTab('work-center')}
+                onOpenTaskDetail={(tid) => {
+                  setDetailTaskId(tid)
+                  setActiveTab('task-detail')
+                }}
+              />
+            )
+          })() : activeTab === 'work-center' ? (
             <WorkCenterView
               employees={employees}
               teams={teams}
               imChannels={imChannels}
               imEvents={imEvents}
-              onDispatchTask={async (employeeId, prompt) => {
-                await triggerTask({ employeeId, prompt })
+              onDispatchTask={async (employeeId, prompt, triggerId) => {
+                await triggerTask({ employeeId, prompt, ...(triggerId ? { triggerId } : {}) })
                 showToast('已触发试跑任务', 'success')
                 await refreshAll(true)
               }}
               onRefreshIm={() => refreshAll(true)}
+              onOpenAutoTaskDetail={(employeeId, triggerId) => {
+                setDetailAutoTask({ employeeId, triggerId })
+                setActiveTab('auto-task-detail')
+              }}
               onToast={showToast}
             />
           ) : activeTab === 'directory' ? (
             <EmployeeDirectoryView
               employees={employees}
+              templates={templates}
               tasks={tasks}
               memoryProposals={memoryProposals}
               skills={installedSkills}
               connectors={connectors}
               selectedEmployeeId={selectedEmployeeId}
-              onSelectEmployee={(id) => setSelectedEmployeeId(id)}
+              selectedTaskId={selectedTaskId}
+              initialManageTab={directoryManageTab}
+              onSelectEmployee={(id) => {
+                setSelectedEmployeeId(id)
+                setSelectedTaskId(null)
+              }}
+              onSelectTask={(taskId) => setSelectedTaskId(taskId)}
               onSaveEmployee={async (input) => {
-                await saveEmployee(input)
+                const res = await saveEmployee(input)
                 showToast('员工信息已保存', 'success')
                 await refreshAll(true)
+                return res
               }}
               onDeleteEmployee={async (id) => {
                 await deleteEmployee(id)
@@ -516,6 +643,11 @@ export function EmployeesPanel({
               onDispatchTask={async (employeeId, prompt) => {
                 await triggerTask({ employeeId, prompt })
                 showToast('任务已派发', 'success')
+                await refreshAll(true)
+              }}
+              onApproveTask={async (taskId, approved) => {
+                await approveTask({ taskId, decision: approved ? 'approved' : 'rejected' })
+                showToast(approved ? '已批准执行' : '已拒绝任务', 'success')
                 await refreshAll(true)
               }}
               onCancelTask={async (taskId) => {
@@ -540,13 +672,24 @@ export function EmployeesPanel({
               onCopySessionId={handleCopySessionId}
               onNavigateMarket={() => switchTab('market')}
               onOpenEditor={handleOpenEditor}
+              onRefreshAll={() => refreshAll(true)}
               onToast={showToast}
             />
           ) : activeTab === 'market' ? (
             <RecruitmentMarketView
               templates={templates}
               installedExperts={installedExperts}
+              skills={installedSkills}
+              connectors={connectors}
               onInstallTemplate={async (tpl) => {
+                const matchedSkillIds = matchRecommendedResources(
+                  tpl.suggestedSkillIds,
+                  installedSkills,
+                ).map((s) => s.id)
+                const matchedConnectorIds = matchRecommendedResources(
+                  tpl.suggestedConnectorIds,
+                  connectors,
+                ).map((c) => c.id)
                 const res = await saveEmployee({
                   name: tpl.name,
                   roleTitle: tpl.roleTitle,
@@ -554,8 +697,8 @@ export function EmployeesPanel({
                   workflow: tpl.workflow,
                   redlines: tpl.redlines,
                   approvalPolicy: tpl.defaultApprovalPolicy,
-                  skillIds: [...tpl.suggestedSkillIds],
-                  connectorIds: [...tpl.suggestedConnectorIds],
+                  skillIds: matchedSkillIds,
+                  connectorIds: matchedConnectorIds,
                   enabled: true,
                 })
                 showToast(`${tpl.name} 已上岗`, 'success')
@@ -574,6 +717,7 @@ export function EmployeesPanel({
               }}
               onDraftEmployee={(goal) => draftEmployee(goal)}
               onOpenEditor={handleOpenEditor}
+              onNavigateResources={() => switchTab('resources')}
               onImportBundle={async (bundle) => {
                 await importEmployeeBundle(bundle)
                 showToast('员工包导入成功', 'success')

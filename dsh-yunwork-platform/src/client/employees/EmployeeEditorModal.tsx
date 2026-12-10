@@ -13,6 +13,7 @@ import {
   triggerTask,
   type SaveEmployeeTriggerPayload,
 } from './api.js'
+import { DirectoryBrowser } from './DirectoryBrowser.js'
 import {
   APPROVAL_POLICY_LABELS,
   buildWebhookUrl,
@@ -55,6 +56,7 @@ export function EmployeeEditorModal({
   const [roleTitle, setRoleTitle] = useState(initialEmployee?.roleTitle ?? draft?.roleTitle ?? '')
   const [enabled, setEnabled] = useState(initialEmployee?.enabled ?? true)
   const [cwd, setCwd] = useState(initialEmployee?.cwd ?? '')
+  const [showDirBrowser, setShowDirBrowser] = useState(false)
   const [approvalPolicy, setApprovalPolicy] = useState<DigitalEmployeeApprovalPolicy>(
     initialEmployee?.approvalPolicy ?? draft?.approvalPolicy ?? 'ask_high_risk',
   )
@@ -296,11 +298,44 @@ export function EmployeeEditorModal({
             </div>
             <div className="yunEmpField">
               <label>工作目录（可选 cwd）</label>
-              <input
-                className="yunEmpInput"
-                value={cwd}
-                onChange={(e) => setCwd(e.target.value)}
-                placeholder="留空则使用默认工作区"
+              {/* The same picker as the composer: a typed absolute path was the
+                  one field here nobody could get right by hand. It opens as a
+                  centred dialog rather than a popover, because an upward panel
+                  would be clipped by this form's own scroll container. */}
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <input
+                  className="yunEmpInput"
+                  value={cwd}
+                  readOnly
+                  placeholder="留空则使用默认工作区"
+                  title={cwd}
+                  onClick={() => setShowDirBrowser(true)}
+                />
+                <button
+                  type="button"
+                  className="emp-btn emp-btn-sm"
+                  onClick={() => setShowDirBrowser(true)}
+                >
+                  📁 选择目录
+                </button>
+              </div>
+              {cwd.trim() !== '' && (
+                <button
+                  type="button"
+                  className="emp-btn emp-btn-ghost emp-btn-sm"
+                  style={{ alignSelf: 'flex-start' }}
+                  onClick={() => setCwd('')}
+                >
+                  清空（使用默认工作区）
+                </button>
+              )}
+              <DirectoryBrowser
+                open={showDirBrowser}
+                {...(cwd.trim() === '' ? {} : { initialPath: cwd.trim() })}
+                title="选择工作目录"
+                variant="dialog"
+                onPick={(path) => setCwd(path)}
+                onClose={() => setShowDirBrowser(false)}
               />
             </div>
           </div>

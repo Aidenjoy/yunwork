@@ -32,6 +32,9 @@ export const DigitalEmployeeTeamStepSchema: z.ZodType<DigitalEmployeeTeamStep> =
   roleLabel: z.string().min(1).max(120),
   instructionTemplate: z.string().max(8000),
   requireHumanConfirm: z.boolean().optional(),
+  isLeader: z.boolean().optional(),
+  workspaceOverride: z.string().max(1000).optional(),
+  modelOverride: z.string().max(200).optional(),
 })
 
 export const TeamSopRevisionSchema: z.ZodType<TeamSopRevision> = z.object({
@@ -97,6 +100,9 @@ export interface SaveTeamStepInput {
   readonly roleLabel: string
   readonly instructionTemplate: string
   readonly requireHumanConfirm?: boolean
+  readonly isLeader?: boolean
+  readonly workspaceOverride?: string
+  readonly modelOverride?: string
 }
 
 export interface SaveEmployeeTeamInput {
@@ -138,6 +144,15 @@ export class DigitalEmployeeTeamRegistry {
     if (!input.steps || input.steps.length === 0) {
       throw new Error('团队至少需要 1 个协作步骤')
     }
+    let seenLeader = false
+    const normalizedSteps = input.steps.map((s) => {
+      if (s.isLeader) {
+        if (seenLeader) return { ...s, isLeader: false }
+        seenLeader = true
+      }
+      return s
+    })
+    input = { ...input, steps: normalizedSteps }
 
     const timestamp = this.now()
     let saved: DigitalEmployeeTeam | undefined
@@ -151,6 +166,9 @@ export class DigitalEmployeeTeamRegistry {
         roleLabel: s.roleLabel.trim() || '成员',
         instructionTemplate: s.instructionTemplate,
         ...(s.requireHumanConfirm !== undefined ? { requireHumanConfirm: s.requireHumanConfirm } : {}),
+        ...(s.isLeader !== undefined ? { isLeader: s.isLeader } : {}),
+        ...(s.workspaceOverride !== undefined ? { workspaceOverride: s.workspaceOverride } : {}),
+        ...(s.modelOverride !== undefined ? { modelOverride: s.modelOverride } : {}),
       }))
 
       const nextName = input.name.trim()
@@ -165,6 +183,9 @@ export class DigitalEmployeeTeamRegistry {
           roleLabel: s.roleLabel,
           instructionTemplate: s.instructionTemplate,
           requireHumanConfirm: Boolean(s.requireHumanConfirm),
+          isLeader: Boolean(s.isLeader),
+          workspaceOverride: s.workspaceOverride ?? null,
+          modelOverride: s.modelOverride ?? null,
         }))
 
       const contentUnchanged =
@@ -585,7 +606,7 @@ export class DigitalEmployeeTeamRunner {
         ),
       }))
 
-      if (step.requireHumanConfirm && i < team.steps.length - 1) {
+      if (step.requireHumanConfirm) {
         await this.updateRun(runId, (cur) => ({ ...cur, status: 'waiting_confirm' }))
         const confirmResult = await new Promise<{ readonly decision: 'approve' | 'reject'; readonly feedback?: string }>(
           (resolve) => {
@@ -648,39 +669,89 @@ export class DigitalEmployeeTeamRunner {
     )
 
     const outputs: string[] = []
-    let anySucceeded = false
-    for (const r of results) {
-      if (r.status === 'fulfilled') {
-        const { idx, step, settled } = r.value
-        const ok = settled.status === 'succeeded'
-        if (ok) anySucceeded = true
-        const out = settled.output ?? settled.summary ?? ''
-        if (out) outputs.push(`### ${step.roleLabel}\n${out}`)
+    const stepsAwaitingConfirm: number[] = []
+    let anyFailed = false
+
+    for (let idx = 0; idx < results.length; idx += 1) {
+      const result = results[idx]!
+      const step = team.steps[idx]!
+
+      if (result.status === 'rejected') {
+        // A step that threw before it could settle must still be recorded, or the run would look healthy.
+        anyFailed = true
+        const message = result.reason instanceof Error ? result.reason.message : String(result.reason)
         await this.updateRun(runId, (cur) => ({
           ...cur,
+          steps: cur.steps.map((s, i) =>
+            i === idx ? { ...s, status: 'failed', error: message, finishedAt: this.now() } : s,
+          ),
+        }))
+        continue
+      }
+
+      const { settled } = result.value
+      const ok = settled.status === 'succeeded'
+      if (!ok) anyFailed = true
+      const out = settled.output ?? settled.summary ?? ''
+      if (out) outputs.push(`### ${step.roleLabel}\n${out}`)
+      await this.updateRun(runId, (cur) => ({
+        ...cur,
+        steps: cur.steps.map((s, i) =>
+          i === idx
+            ? {
+                ...s,
+                status: ok ? 'succeeded' : settled.status === 'cancelled' ? 'cancelled' : 'failed',
+                ...(out ? { output: out } : {}),
+                ...(settled.error ? { error: settled.error } : {}),
+                finishedAt: this.now(),
+              }
+            : s,
+        ),
+      }))
+      if (ok && step.requireHumanConfirm) stepsAwaitingConfirm.push(idx)
+    }
+
+    // Human confirmation is asked one step at a time, in step order, once every parallel step has settled.
+    for (const idx of stepsAwaitingConfirm) {
+      if (this.cancelledRunIds.has(runId)) break
+      await this.updateRun(runId, (cur) => ({ ...cur, status: 'waiting_confirm' }))
+      const confirmResult = await new Promise<{ readonly decision: 'approve' | 'reject'; readonly feedback?: string }>(
+        (resolve) => {
+          this.pendingConfirms.set(runId, { resolve, settled: false })
+        },
+      )
+      if (confirmResult.decision === 'reject' || this.cancelledRunIds.has(runId)) {
+        const cancelled = await this.updateRun(runId, (cur) => ({
+          ...cur,
+          status: 'cancelled',
+          error: confirmResult.feedback || '人工确认驳回，终止本次运行',
+          finishedAt: this.now(),
           steps: cur.steps.map((s, i) =>
             i === idx
               ? {
                   ...s,
-                  status: ok ? 'succeeded' : settled.status === 'cancelled' ? 'cancelled' : 'failed',
-                  ...(out ? { output: out } : {}),
-                  ...(settled.error ? { error: settled.error } : {}),
+                  status: 'cancelled',
+                  error: confirmResult.feedback || '人工确认驳回',
                   finishedAt: this.now(),
                 }
               : s,
           ),
         }))
+        return cancelled!
       }
+      await this.updateRun(runId, (cur) => ({ ...cur, status: 'running' }))
     }
 
+    // One failed step fails the round: a partially delivered SOP is not a success.
     const finalStatus: TeamRunStatus = this.cancelledRunIds.has(runId)
       ? 'cancelled'
-      : anySucceeded
-        ? 'succeeded'
-        : 'failed'
+      : anyFailed
+        ? 'failed'
+        : 'succeeded'
     const done = await this.updateRun(runId, (cur) => ({
       ...cur,
       status: finalStatus,
+      ...(finalStatus === 'failed' && !cur.error ? { error: '存在未完成的步骤，本次运行判为失败' } : {}),
       finalOutput: outputs.join('\n\n'),
       finishedAt: this.now(),
     }))

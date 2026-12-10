@@ -449,6 +449,9 @@ export const SECURITY_SEVERITIES: readonly {
 }[] = [
   { id: 'CRITICAL', label: '严重' },
   { id: 'HIGH', label: '高' },
+  { id: 'MEDIUM', label: '中' },
+  { id: 'LOW', label: '低' },
+  { id: 'INFO', label: '提示' },
 ]
 
 /** The rule table as the settings page draws it: everything except the compiled patterns. */

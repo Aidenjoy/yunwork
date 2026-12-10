@@ -8,6 +8,8 @@ import type {
   DigitalEmployeeToolView,
 } from '../../shared.js'
 import { fetchEmployeeSecurity, saveEmployeeSecurity } from './api.js'
+import { DirectoryBrowser } from './DirectoryBrowser.js'
+import { SemanticIconBadge, type SemanticIconKind } from './RoleAvatar.js'
 
 type SecurityCard = 'toolGuard' | 'fileGuard' | 'toolPolicies' | 'localMode'
 
@@ -95,6 +97,7 @@ export function PermissionSettingsView({ employee, onToast }: PermissionSettings
   const [expandedRuleId, setExpandedRuleId] = useState<string | null>(null)
   const [toolQuery, setToolQuery] = useState('')
   const [newPath, setNewPath] = useState('')
+  const [showPathPicker, setShowPathPicker] = useState(false)
   const [pathError, setPathError] = useState<string | null>(null)
 
   const load = useCallback(async () => {
@@ -275,7 +278,7 @@ export function PermissionSettingsView({ employee, onToast }: PermissionSettings
     },
     {
       id: 'localMode',
-      title: '本地安全模式',
+      title: '企业安全模式',
       on: config.localSecurityMode,
       status: config.localSecurityMode ? '已开启' : '已关闭',
       detail: '强制 workspace-write 沙箱，禁止结果外发',
@@ -315,7 +318,22 @@ export function PermissionSettingsView({ employee, onToast }: PermissionSettings
             onClick={() => setCard(item.id)}
           >
             <div className="emp-sec-card-top">
-              <span className="emp-sec-card-title">{item.title}</span>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                <SemanticIconBadge
+                  kind={
+                    (
+                      {
+                        dangerous: 'shield',
+                        files: 'fileLock',
+                        tools: 'wrench',
+                        local: 'lock',
+                      } as Record<string, SemanticIconKind>
+                    )[item.id] ?? 'shield'
+                  }
+                  size="sm"
+                />
+                <span className="emp-sec-card-title">{item.title}</span>
+              </span>
               <span className={item.on ? 'emp-pill emp-pill-success' : 'emp-pill'}>{item.status}</span>
             </div>
             <div className="emp-sec-card-detail">{item.detail}</div>
@@ -442,10 +460,25 @@ export function PermissionSettingsView({ employee, onToast }: PermissionSettings
                 }
               }}
             />
+            <button type="button" className="emp-btn emp-btn-sm" onClick={() => setShowPathPicker(true)}>
+              选择文件夹...
+            </button>
             <button type="button" className="emp-btn emp-btn-sm" onClick={addPath}>
               新增路径
             </button>
           </div>
+          <DirectoryBrowser
+            open={showPathPicker}
+            title="选择受保护文件夹"
+            variant="dialog"
+            onPick={(pickedPath) => {
+              const sep = pickedPath.includes('\\') ? '\\' : '/'
+              const normalizedDir = `${pickedPath.replace(/[/\\]+$/, '')}${sep}`
+              setNewPath(normalizedDir)
+              setShowPathPicker(false)
+            }}
+            onClose={() => setShowPathPicker(false)}
+          />
           {pathError && <div className="emp-sec-path-error">{pathError}</div>}
 
           {config.fileGuard.protectedPaths.length === 0 ? (
@@ -508,6 +541,8 @@ export function PermissionSettingsView({ employee, onToast }: PermissionSettings
 
           {catalog.tools.length === 0 ? (
             <div className="emp-empty">宿主尚未公布工具清单，稍后重新读取即可。</div>
+          ) : toolsByCategory.size === 0 ? (
+            <div className="emp-empty">未找到匹配「{toolQuery}」的工具，请尝试其他关键词。</div>
           ) : (
             <div className="emp-list">
               {[...toolsByCategory.entries()].map(([category, tools]) => (
@@ -552,14 +587,14 @@ export function PermissionSettingsView({ employee, onToast }: PermissionSettings
         <div className="emp-card">
           <div className="emp-sec-master">
             <div>
-              <div className="emp-sec-master-title">使用本地安全模式</div>
+              <div className="emp-sec-master-title">企业安全模式</div>
               <div className="emp-sec-master-sub">
                 开启后，该员工的所有任务固定运行在 workspace-write 沙箱内，且结果不会外发到任何 Webhook 或 IM 频道。
               </div>
             </div>
             <Switch
               checked={config.localSecurityMode}
-              label="本地安全模式"
+              label="企业安全模式"
               onChange={(next) => update({ ...config, localSecurityMode: next })}
             />
           </div>

@@ -358,3 +358,103 @@ export function formatTriggerHumanSummary(trigger: {
   }
   return expr
 }
+
+export function matchRecommendedResources<
+  T extends { readonly id: string; readonly name: string; readonly description?: string },
+>(
+  suggestedIds: readonly string[],
+  availableItems: readonly T[],
+): readonly T[] {
+  if (!suggestedIds.length || !availableItems.length) return []
+  const matched: T[] = []
+  const seen = new Set<string>()
+  for (const raw of suggestedIds) {
+    const token = raw.trim().toLowerCase()
+    if (!token) continue
+    const found =
+      availableItems.find((item) => item.id.toLowerCase() === token) ??
+      availableItems.find(
+        (item) =>
+          item.id.toLowerCase().includes(token) ||
+          item.name.toLowerCase().includes(token) ||
+          (item.description ?? '').toLowerCase().includes(token),
+      )
+    if (found && !seen.has(found.id)) {
+      seen.add(found.id)
+      matched.push(found)
+    }
+  }
+  return matched
+}
+
+/**
+ * Chinese label per guard-rule severity.
+ *
+ * The Host types ship two levels (`CRITICAL` / `HIGH`) and the settings catalogue
+ * labels them 严重风险 / 高风险; `MEDIUM` and `LOW` are here so a future level
+ * renders a word instead of a code. An unknown value renders nothing, which is
+ * what the approval card needs: a chip that says `UNKNOWN` helps nobody.
+ */
+export const SECURITY_SEVERITY_LABELS: Record<string, string> = {
+  CRITICAL: '严重',
+  HIGH: '高',
+  MEDIUM: '中',
+  LOW: '低',
+}
+
+/**
+ * Chinese word for one severity, for the approval card's chip.
+ * @param severity - the wire value, if the record carried one.
+ * @returns the label, or null when the value is missing or unrecognised.
+ */
+export function formatSecuritySeverity(severity?: string): string | null {
+  if (severity === undefined) return null
+  return SECURITY_SEVERITY_LABELS[severity.trim().toUpperCase()] ?? null
+}
+
+/**
+ * How long a finished task took, from its two timestamps.
+ *
+ * Absent or out-of-order timestamps yield null rather than a guess, so the
+ * message footer can simply omit the line — a task that never started has no
+ * duration, and printing `0 秒` would claim it did.
+ * @param startedAt - ISO start stamp, when the runner recorded one.
+ * @param finishedAt - ISO finish stamp, when the runner recorded one.
+ * @returns a compact Chinese duration, or null.
+ */
+export function formatDuration(startedAt?: string, finishedAt?: string): string | null {
+  if (startedAt === undefined || finishedAt === undefined) return null
+  const start = new Date(startedAt).getTime()
+  const end = new Date(finishedAt).getTime()
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return null
+  const elapsedMs = end - start
+  if (elapsedMs < 1000) return '不到 1 秒'
+  const totalSeconds = Math.round(elapsedMs / 1000)
+  if (totalSeconds < 60) return `${totalSeconds} 秒`
+  const minutes = Math.floor(totalSeconds / 60)
+  const seconds = totalSeconds % 60
+  if (minutes < 60) return seconds === 0 ? `${minutes} 分` : `${minutes} 分 ${seconds} 秒`
+  const hours = Math.floor(minutes / 60)
+  const restMinutes = minutes % 60
+  return restMinutes === 0 ? `${hours} 小时` : `${hours} 小时 ${restMinutes} 分`
+}
+
+/**
+ * Shorten a long path by dropping its middle, keeping both ends readable.
+ *
+ * The tail is what identifies a working directory, and the head is what says
+ * which drive or root it lives under, so the middle is the only part worth
+ * spending. The full value stays in the element's `title`.
+ * @param path - the absolute path to shorten.
+ * @param maxLength - the longest string the caller may receive.
+ * @returns the path unchanged when it already fits, otherwise `head…tail`.
+ */
+export function truncateMiddlePath(path: string, maxLength = 28): string {
+  const value = path.trim()
+  if (value.length <= maxLength) return value
+  const budget = Math.max(9, maxLength) - 1
+  const head = Math.max(4, Math.ceil(budget / 2))
+  const tail = Math.max(4, budget - head)
+  if (head + tail + 1 >= value.length) return value
+  return `${value.slice(0, head)}…${value.slice(value.length - tail)}`
+}
