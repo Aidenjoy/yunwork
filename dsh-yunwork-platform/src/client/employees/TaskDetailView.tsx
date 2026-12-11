@@ -1,9 +1,15 @@
 import React, { useEffect, useState } from 'react'
-import type { DigitalEmployeeProfile, DigitalEmployeeTaskRun } from '../../shared.js'
-import { fetchTaskDetail } from './api.js'
+import type {
+  DigitalEmployeeProfile,
+  DigitalEmployeeTaskRun,
+  DigitalEmployeeTeamRun,
+  EmployeePendingQuestion,
+} from '../../shared.js'
+import { fetchEmployeeSessionMessages, fetchTaskDetail } from './api.js'
 import { ConfirmModal } from './ConfirmModal.js'
-import { TASK_STATUS_META, formatDisplayTime } from './helpers.js'
+import { TASK_STATUS_META, formatDisplayTime, pendingTeamConfirmForTask } from './helpers.js'
 import { MarkdownView } from './MarkdownView.js'
+import { TaskAttentionCard } from './TaskAttentionCard.js'
 import { useCopyFeedback } from './useCopyFeedback.js'
 
 interface TaskDetailViewProps {
@@ -12,6 +18,12 @@ interface TaskDetailViewProps {
   readonly onRetryTask: (taskId: string) => Promise<void>
   readonly onCancelTask: (taskId: string, reason?: string) => Promise<void>
   readonly onOpenEmployeeChat: (employeeId: string, taskId: string) => void
+  /** Team runs, so a task spawned by a team can surface its step confirmation here. */
+  readonly teamRuns?: readonly DigitalEmployeeTeamRun[]
+  /** Tasks that are blocked on a clarifying question. */
+  readonly pendingQuestionTaskIds?: readonly string[]
+  readonly onApproveTask?: (taskId: string, approved: boolean) => Promise<void>
+  readonly onConfirmTeamRun?: (runId: string, approved: boolean) => Promise<void>
 }
 
 function formatDuration(startedAt?: string, finishedAt?: string): string {
@@ -29,6 +41,10 @@ export function TaskDetailView({
   onRetryTask,
   onCancelTask,
   onOpenEmployeeChat,
+  teamRuns = [],
+  pendingQuestionTaskIds = [],
+  onApproveTask,
+  onConfirmTeamRun,
 }: TaskDetailViewProps) {
   const [task, setTask] = useState<DigitalEmployeeTaskRun | null>(null)
   const [employee, setEmployee] = useState<DigitalEmployeeProfile | undefined>()
@@ -37,6 +53,7 @@ export function TaskDetailView({
   const [cancelReason, setCancelReason] = useState('')
   const [showCancelModal, setShowCancelModal] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [question, setQuestion] = useState<EmployeePendingQuestion | null>(null)
   const { copiedKey, copy } = useCopyFeedback()
 
   const load = async () => {
@@ -56,6 +73,28 @@ export function TaskDetailView({
   useEffect(() => {
     void load()
   }, [taskId])
+
+  // A task that stopped to ask something keeps `running` in the task file, so the only
+  // signal that the owner has to step in is the id list served by /tasks.
+  const blockedOnQuestion = Boolean(task && pendingQuestionTaskIds.includes(task.id))
+
+  useEffect(() => {
+    if (!task || !blockedOnQuestion) {
+      setQuestion(null)
+      return
+    }
+    let cancelled = false
+    void fetchEmployeeSessionMessages({ employeeId: task.employeeId, taskId: task.id })
+      .then((res) => {
+        if (!cancelled) setQuestion(res.pendingQuestion ?? null)
+      })
+      .catch(() => {
+        if (!cancelled) setQuestion(null)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [task?.id, task?.employeeId, blockedOnQuestion])
 
   if (loading && !task) {
     return (
@@ -83,6 +122,18 @@ export function TaskDetailView({
   const canCancel = task.status === 'queued' || task.status === 'running' || task.status === 'waiting_approval'
   const canRetry = task.status === 'failed' || task.status === 'cancelled'
   const execId = task.executionId || task.id
+  const teamRun = pendingTeamConfirmForTask(task, teamRuns)
+
+  const runAction = async (fn?: () => Promise<void>) => {
+    if (!fn || busy) return
+    setBusy(true)
+    try {
+      await fn()
+      await load()
+    } finally {
+      setBusy(false)
+    }
+  }
 
   return (
     <div className="emp-container">
@@ -132,6 +183,25 @@ export function TaskDetailView({
           )}
         </div>
       </div>
+
+      {/* 需要我处理：审批 / 群组确认 / 补充信息，都在任务详情里就地完成 */}
+      <TaskAttentionCard
+        task={task}
+        teamRun={teamRun}
+        question={question}
+        blockedOnQuestion={blockedOnQuestion}
+        busy={busy}
+        canApprove={Boolean(onApproveTask)}
+        canConfirm={Boolean(onConfirmTeamRun)}
+        onApprove={(approved) => {
+          void runAction(() => onApproveTask?.(task.id, approved) ?? Promise.resolve())
+        }}
+        onConfirm={(approved) => {
+          if (!teamRun) return
+          void runAction(() => onConfirmTeamRun?.(teamRun.id, approved) ?? Promise.resolve())
+        }}
+        onOpenEmployeeChat={onOpenEmployeeChat}
+      />
 
       {/* 概览 */}
       <div className="emp-detail-section">

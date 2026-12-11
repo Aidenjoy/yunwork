@@ -858,13 +858,17 @@ function installYunworkAccount (ctx: Context, config: Config, settings: YunworkS
           parsedLimit !== undefined && Number.isInteger(parsedLimit) && parsedLimit > 0
             ? parsedLimit
             : 200
+        const items = await employeeRuntime.taskStore.list({
+          employeeId,
+          status,
+          triggerType,
+          limit,
+        })
         return {
-          items: await employeeRuntime.taskStore.list({
-            employeeId,
-            status,
-            triggerType,
-            limit,
-          }),
+          items,
+          // Questions live in the runtime, not in the task file: the board needs the ids to
+          // paint the "待补充" badge without opening every task's session messages.
+          pendingQuestionTaskIds: employeeRuntime.getPendingQuestionTaskIds(),
         }
       }],
       [YUNWORK_ROUTES.taskTrigger, 'POST', async (body) => handleTaskTriggerRequest(body, employeeRuntime)],

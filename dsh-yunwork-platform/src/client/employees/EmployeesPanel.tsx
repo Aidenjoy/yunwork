@@ -8,7 +8,6 @@ import type {
   DigitalEmployeeTemplate,
   EmployeeDraftResult,
   EmployeeMemoryProposal,
-  HumanActionItem,
   ImInboundEventRecord,
   YunworkConnectorState,
   YunworkResourceItem,
@@ -23,7 +22,6 @@ import {
   fetchEmployeeTeams,
   fetchEmployeesState,
   fetchImChannels,
-  fetchHumanActions,
   fetchImEvents,
   fetchInstalledExperts,
   fetchInstalledSkills,
@@ -31,7 +29,6 @@ import {
   fetchMemoryProposals,
   fetchTasks,
   fetchTeamRuns,
-  ignoreHumanAction,
   importEmployeeBundle,
   resolveMemoryProposal,
   retryTask,
@@ -45,7 +42,6 @@ import { EmployeeDirectoryView } from './EmployeeDirectoryView.js'
 import { EmployeeEditorModal } from './EmployeeEditorModal.js'
 import { EMPLOYEES_CSS } from './employees-styles.js'
 import { matchRecommendedResources } from './helpers.js'
-import { HumanActionsView } from './HumanActionsView.js'
 import { RecruitmentMarketView } from './RecruitmentMarketView.js'
 import { ResourcesView } from './ResourcesView.js'
 import { RoleAvatar, inferRoleKey } from './RoleAvatar.js'
@@ -57,7 +53,6 @@ import { WorkManagementView } from './WorkManagementView.js'
 
 type NavTab =
   | 'work'
-  | 'human-actions'
   | 'work-center'
   | 'directory'
   | 'market'
@@ -163,7 +158,7 @@ export function EmployeesPanel({
   const [detailTaskId, setDetailTaskId] = useState<string | null>(null)
   const [directoryManageTab, setDirectoryManageTab] = useState<'memory' | null>(null)
   const [detailAutoTask, setDetailAutoTask] = useState<{ employeeId: string; triggerId: string } | null>(null)
-  const [humanActions, setHumanActions] = useState<readonly HumanActionItem[]>([])
+  const [pendingQuestionTaskIds, setPendingQuestionTaskIds] = useState<readonly string[]>([])
 
   const [employees, setEmployees] = useState<readonly DigitalEmployeeProfile[]>([])
   const [tasks, setTasks] = useState<readonly DigitalEmployeeTaskRun[]>([])
@@ -220,10 +215,9 @@ export function EmployeesPanel({
         proposals,
         channelsRes,
         events,
-        humanRes,
       ] = await Promise.all([
         fetchEmployeesState(),
-        fetchTasks().catch(() => []),
+        fetchTasks().catch(() => ({ items: [], pendingQuestionTaskIds: [] })),
         fetchEmployeeTeams().catch(() => []),
         fetchTeamRuns().catch(() => []),
         fetchInstalledExperts().catch(() => []),
@@ -233,10 +227,10 @@ export function EmployeesPanel({
         fetchMemoryProposals().catch(() => []),
         fetchImChannels().catch(() => ({ items: [], bridgePrefix: '' })),
         fetchImEvents({ limit: 30 }).catch(() => []),
-        fetchHumanActions().catch(() => ({ items: [] })),
       ])
       setEmployees(state.employees ?? [])
-      setTasks(taskList)
+      setTasks(taskList.items ?? [])
+      setPendingQuestionTaskIds(taskList.pendingQuestionTaskIds ?? [])
       setTemplates(state.templates ?? [])
       setTeams(teamList)
       setTeamRuns(runList)
@@ -245,7 +239,6 @@ export function EmployeesPanel({
       setConnectors(connectorList)
       setInstalledTeams(teamPresets)
       setMemoryProposals(proposals)
-      setHumanActions(humanRes.items ?? [])
       setImChannels(channelsRes.items ?? [])
       setImEvents(events)
     } catch (err) {
@@ -314,11 +307,6 @@ export function EmployeesPanel({
     setEditorState({ initialEmployee, initialDraft })
   }
 
-  const inboxCount =
-    tasks.filter((t) => t.status === 'waiting_approval').length +
-    teamRuns.filter((r) => r.status === 'waiting_confirm').length +
-    memoryProposals.filter((p) => p.status === 'pending').length
-
   return (
     <div className="emp-root">
       <style>{EMPLOYEES_CSS}</style>
@@ -338,14 +326,6 @@ export function EmployeesPanel({
           >
             <NavIcon kind="work" />
             <span>工作台</span>
-          </button>
-          <button
-            type="button"
-            className={`emp-topbar-tab ${activeTab === 'human-actions' ? 'active' : ''}`}
-            onClick={() => switchTab('human-actions')}
-          >
-            <span>待人工处理</span>
-            {inboxCount > 0 && <span className="emp-nav-badge">{inboxCount}</span>}
           </button>
           <button
             type="button"
@@ -438,7 +418,7 @@ export function EmployeesPanel({
 
       {/* Main Content */}
       <main className="emp-main">
-        <div className="emp-scroll">
+        <div className={activeTab === 'work' ? 'emp-scroll emp-scroll-locked' : 'emp-scroll'}>
           {loading && employees.length === 0 ? (
             <div className="emp-container">
               <div className="emp-empty">正在加载数字员工工作台...</div>
@@ -449,42 +429,12 @@ export function EmployeesPanel({
               tasks={tasks}
               teams={teams}
               teamRuns={teamRuns}
-              memoryProposals={memoryProposals}
+              pendingQuestionTaskIds={pendingQuestionTaskIds}
               onDispatchTask={async (employeeId, prompt) => {
                 await triggerTask({ employeeId, prompt })
                 showToast('任务已派发', 'success')
                 await refreshAll(true)
               }}
-              onApproveTask={async (taskId, approved) => {
-                await approveTask({ taskId, decision: approved ? 'approved' : 'rejected' })
-                showToast(approved ? '已批准执行' : '已拒绝任务', 'success')
-                await refreshAll(true)
-              }}
-              onCancelTask={async (taskId) => {
-                await cancelTask(taskId)
-                showToast('任务已取消', 'info')
-                await refreshAll(true)
-              }}
-              onRetryTask={async (taskId) => {
-                await retryTask(taskId)
-                showToast('已重新派发任务', 'success')
-                await refreshAll(true)
-              }}
-              onConfirmTeamRun={async (runId, approved) => {
-                await confirmTeamRun({ runId, decision: approved ? 'approve' : 'reject' })
-                showToast(approved ? '已确认继续执行' : '已取消群组运行', 'success')
-                await refreshAll(true)
-              }}
-              onResolveProposal={async (proposalId, decision) => {
-                await resolveMemoryProposal({
-                  proposalId,
-                  decision: decision === 'approved' ? 'accept' : 'dismiss',
-                })
-                showToast(decision === 'approved' ? '已采纳记忆提案' : '已忽略记忆提案', 'success')
-                await refreshAll(true)
-              }}
-              onOpenSession={onOpenSession}
-              onOpenEmployeeTask={(empId, taskId) => switchTab('directory', empId, null, taskId)}
               onTriggerTeamRun={async (teamId, goal) => {
                 await triggerTeamRun({ teamId, goal })
                 showToast('已发起群组协作任务', 'success')
@@ -495,46 +445,6 @@ export function EmployeesPanel({
                 setActiveTab('task-detail')
               }}
               onNavigate={(tab) => switchTab(tab)}
-              onCopySessionId={handleCopySessionId}
-            />
-          ) : activeTab === 'human-actions' ? (
-            <HumanActionsView
-              items={humanActions}
-              onApproveTask={async (taskId, approved) => {
-                await approveTask({ taskId, decision: approved ? 'approved' : 'rejected' })
-                showToast(approved ? '已批准继续执行' : '已拒绝并终止', 'info')
-                await refreshAll(true)
-              }}
-              onConfirmTeamRun={async (runId, approved) => {
-                await confirmTeamRun({ runId, decision: approved ? 'approve' : 'reject' })
-                showToast(approved ? '已确认继续执行' : '已取消群组运行', 'success')
-                await refreshAll(true)
-              }}
-              onResolveProposal={async (proposalId, decision) => {
-                await resolveMemoryProposal({
-                  proposalId,
-                  decision: decision === 'approved' ? 'accept' : 'dismiss',
-                })
-                showToast(decision === 'approved' ? '已采纳记忆提案' : '已忽略记忆提案', 'success')
-                await refreshAll(true)
-              }}
-              onIgnore={async (id) => {
-                await ignoreHumanAction(id)
-                setHumanActions((prev) => prev.filter((item) => item.id !== id))
-                showToast('已忽略该待办', 'info')
-              }}
-              onOpenTaskDetail={(tid) => {
-                setDetailTaskId(tid)
-                setActiveTab('task-detail')
-              }}
-              onOpenEmployeeChat={(empId, tid) => {
-                setDirectoryManageTab(null)
-                switchTab('directory', empId, null, tid ?? null)
-              }}
-              onOpenEmployeeMemory={(empId) => {
-                setDirectoryManageTab('memory')
-                switchTab('directory', empId, null, null)
-              }}
             />
           ) : activeTab === 'task-detail' && detailTaskId ? (
             <TaskDetailView
@@ -551,6 +461,18 @@ export function EmployeesPanel({
                 await refreshAll(true)
               }}
               onOpenEmployeeChat={(empId, tid) => switchTab('directory', empId, null, tid)}
+              teamRuns={teamRuns}
+              pendingQuestionTaskIds={pendingQuestionTaskIds}
+              onApproveTask={async (tid, approved) => {
+                await approveTask({ taskId: tid, decision: approved ? 'approved' : 'rejected' })
+                showToast(approved ? '已批准执行' : '已拒绝任务', 'success')
+                await refreshAll(true)
+              }}
+              onConfirmTeamRun={async (runId, approved) => {
+                await confirmTeamRun({ runId, decision: approved ? 'approve' : 'reject' })
+                showToast(approved ? '已确认继续执行' : '已取消群组运行', 'success')
+                await refreshAll(true)
+              }}
             />
           ) : activeTab === 'auto-task-detail' && detailAutoTask ? (() => {
             const emp = employees.find((e) => e.id === detailAutoTask.employeeId)

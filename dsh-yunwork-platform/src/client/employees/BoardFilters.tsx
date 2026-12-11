@@ -1,22 +1,58 @@
 import React from 'react'
 import type { DigitalEmployeeProfile, DigitalEmployeeTeam } from '../../shared.js'
+import { inferRoleKey } from './RoleAvatar.js'
+import { SelectMenu, type SelectMenuOption } from './SelectMenu.js'
+import type { BoardFilterState } from './helpers.js'
 
-export interface BoardFiltersState {
-  readonly q: string
-  readonly status: string
-  readonly source: string
-  readonly assigneeId: string
-  readonly range: '7d' | '30d' | '90d' | 'all'
-}
+export type BoardFiltersState = BoardFilterState
 
 interface BoardFiltersProps {
   readonly value: BoardFiltersState
   readonly employees: readonly DigitalEmployeeProfile[]
   readonly teams: readonly DigitalEmployeeTeam[]
+  /** Cards currently waiting on a person; the chip only shows when there are any. */
+  readonly attentionCount: number
   readonly onChange: (next: BoardFiltersState) => void
 }
 
-export function BoardFilters({ value, employees, teams, onChange }: BoardFiltersProps) {
+const STATUS_OPTIONS: readonly SelectMenuOption[] = [
+  { value: 'all', label: '全部状态' },
+  { value: 'running', label: '执行中' },
+  { value: 'pending', label: '等待处理 / 待确认' },
+  { value: 'waiting', label: '排队中' },
+  { value: 'done', label: '已完成' },
+  { value: 'failed_cancelled', label: '失败与取消' },
+]
+
+const SOURCE_OPTIONS: readonly SelectMenuOption[] = [
+  { value: 'all', label: '全部来源' },
+  { value: 'manual', label: '手动派单' },
+  { value: 'schedule', label: '定时触发' },
+  { value: 'webhook', label: 'Webhook' },
+  { value: 'im', label: 'IM 接入' },
+  { value: 'team', label: '群组 SOP' },
+]
+
+const RANGE_OPTIONS: readonly SelectMenuOption[] = [
+  { value: '7d', label: '近 7 天' },
+  { value: '30d', label: '近 30 天' },
+  { value: '90d', label: '近 90 天' },
+  { value: 'all', label: '全部时间' },
+]
+
+export function BoardFilters({ value, employees, teams, attentionCount, onChange }: BoardFiltersProps) {
+  const assigneeOptions: readonly SelectMenuOption[] = [
+    { value: 'all', label: '全部执行人' },
+    ...employees.map((employee) => ({
+      value: employee.id,
+      label: employee.name,
+      hint: employee.roleTitle,
+      avatarRoleKey: inferRoleKey(employee),
+      avatarName: employee.name,
+    })),
+    ...teams.map((team) => ({ value: team.id, label: `群组：${team.name}` })),
+  ]
+
   return (
     <div className="emp-board-filters">
       <input
@@ -25,61 +61,44 @@ export function BoardFilters({ value, employees, teams, onChange }: BoardFilters
         value={value.q}
         onChange={(e) => onChange({ ...value, q: e.target.value })}
       />
-      <select
-        className="emp-select emp-board-select"
+      <button
+        type="button"
+        className={`emp-board-attention-chip ${value.attentionOnly ? 'active' : ''}`}
+        aria-pressed={value.attentionOnly}
+        title="只看等待你审批、补充信息或确认的任务"
+        onClick={() => onChange({ ...value, attentionOnly: !value.attentionOnly })}
+      >
+        需我处理
+        {attentionCount > 0 && <span className="emp-board-attention-count">{attentionCount}</span>}
+      </button>
+      <SelectMenu
+        ariaLabel="状态筛选"
+        className="emp-board-dd"
         value={value.status}
-        onChange={(e) => onChange({ ...value, status: e.target.value })}
-        aria-label="状态筛选"
-      >
-        <option value="all">全部状态</option>
-        <option value="pending">待处理</option>
-        <option value="running">执行中</option>
-        <option value="done">已完成</option>
-        <option value="waiting">排队中</option>
-        <option value="failed_cancelled">失败与取消</option>
-      </select>
-      <select
-        className="emp-select emp-board-select"
+        options={STATUS_OPTIONS}
+        onChange={(status) => onChange({ ...value, status })}
+      />
+      <SelectMenu
+        ariaLabel="来源筛选"
+        className="emp-board-dd"
         value={value.source}
-        onChange={(e) => onChange({ ...value, source: e.target.value })}
-        aria-label="来源筛选"
-      >
-        <option value="all">全部来源</option>
-        <option value="manual">手动派单</option>
-        <option value="schedule">定时触发</option>
-        <option value="webhook">Webhook</option>
-        <option value="im">IM 接入</option>
-        <option value="team">群组 SOP</option>
-      </select>
-      <select
-        className="emp-select emp-board-select"
+        options={SOURCE_OPTIONS}
+        onChange={(source) => onChange({ ...value, source })}
+      />
+      <SelectMenu
+        ariaLabel="执行人筛选"
+        className="emp-board-dd"
         value={value.assigneeId}
-        onChange={(e) => onChange({ ...value, assigneeId: e.target.value })}
-        aria-label="执行人筛选"
-      >
-        <option value="all">全部执行人</option>
-        {employees.map((e) => (
-          <option key={e.id} value={e.id}>
-            {e.name}
-          </option>
-        ))}
-        {teams.map((t) => (
-          <option key={t.id} value={t.id}>
-            群组：{t.name}
-          </option>
-        ))}
-      </select>
-      <select
-        className="emp-select emp-board-select"
+        options={assigneeOptions}
+        onChange={(assigneeId) => onChange({ ...value, assigneeId })}
+      />
+      <SelectMenu
+        ariaLabel="时间周期"
+        className="emp-board-dd"
         value={value.range}
-        onChange={(e) => onChange({ ...value, range: e.target.value as BoardFiltersState['range'] })}
-        aria-label="时间周期"
-      >
-        <option value="7d">近 7 天</option>
-        <option value="30d">近 30 天</option>
-        <option value="90d">近 90 天</option>
-        <option value="all">全部时间</option>
-      </select>
+        options={RANGE_OPTIONS}
+        onChange={(range) => onChange({ ...value, range: range as BoardFiltersState['range'] })}
+      />
     </div>
   )
 }

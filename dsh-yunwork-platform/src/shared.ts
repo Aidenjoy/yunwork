@@ -1190,12 +1190,17 @@ export function sameResource(a: string, b: string): boolean {
 
 export type BoardLaneId = 'pending' | 'running' | 'done' | 'waiting' | 'failed_cancelled'
 
+/** The three ways a run can stop and wait for its owner. */
+export type BoardAttention = 'approval' | 'question' | 'confirm'
+
 export interface BoardTaskItem {
   readonly id: string
   readonly kind: 'task' | 'team_run'
   readonly title: string
   readonly status: string
   readonly lane: BoardLaneId
+  /** Set when the run is blocked on a person rather than on work. */
+  readonly attention?: BoardAttention
   readonly triggerType: DigitalEmployeeTriggerType | 'team'
   readonly assigneeId: string
   readonly assigneeName: string

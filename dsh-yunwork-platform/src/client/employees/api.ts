@@ -145,22 +145,32 @@ export async function rollbackEmployeeMemory(payload: {
   )
 }
 
+export interface TaskListResult {
+  readonly items: readonly DigitalEmployeeTaskRun[]
+  /** Ids of tasks that stopped to ask the owner a question. */
+  readonly pendingQuestionTaskIds: readonly string[]
+}
+
 export async function fetchTasks(filter?: {
   readonly employeeId?: string
   readonly status?: DigitalEmployeeTaskStatus
   readonly triggerType?: DigitalEmployeeTriggerType
   readonly limit?: number
-}): Promise<readonly DigitalEmployeeTaskRun[]> {
+}): Promise<TaskListResult> {
   const qs = new URLSearchParams()
   if (filter?.employeeId) qs.set('employeeId', filter.employeeId)
   if (filter?.status) qs.set('status', filter.status)
   if (filter?.triggerType) qs.set('triggerType', filter.triggerType)
   if (filter?.limit) qs.set('limit', String(filter.limit))
   const suffix = qs.toString() ? `?${qs.toString()}` : ''
-  const res = await fetchHubJson<{ readonly items: readonly DigitalEmployeeTaskRun[] }>(
-    `${YUNWORK_ROUTES.tasks}${suffix}`,
-  )
-  return res.items
+  const res = await fetchHubJson<{
+    readonly items?: readonly DigitalEmployeeTaskRun[]
+    readonly pendingQuestionTaskIds?: readonly string[]
+  }>(`${YUNWORK_ROUTES.tasks}${suffix}`)
+  return {
+    items: res.items ?? [],
+    pendingQuestionTaskIds: res.pendingQuestionTaskIds ?? [],
+  }
 }
 
 export async function triggerTask(payload: {

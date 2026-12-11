@@ -388,6 +388,9 @@ export function EmployeeDirectoryView({
             {employees.map((emp) => {
               const list = tasks.filter((t) => t.employeeId === emp.id)
               const runningCount = list.filter((t) => t.status === 'running').length
+              const proposalCount = memoryProposals.filter(
+                (p) => p.employeeId === emp.id && p.status === 'pending',
+              ).length
               return (
                 <div
                   key={emp.id}
@@ -420,9 +423,29 @@ export function EmployeeDirectoryView({
                     </div>
                     <span className="emp-pill">{emp.enabled ? '已启用' : '已停用'}</span>
                   </div>
-                  <div style={{ fontSize: 12, color: 'var(--dsw-alias-label-secondary)' }}>
-                    任务 {list.length} · 触发器 {emp.triggers.length} · 更新于{' '}
-                    {formatDisplayTime(emp.updatedAt)}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                    <span style={{ fontSize: 12, color: 'var(--dsw-alias-label-secondary)' }}>
+                      任务 {list.length} · 触发器 {emp.triggers.length} · 更新于{' '}
+                      {formatDisplayTime(emp.updatedAt)}
+                    </span>
+                    {proposalCount > 0 && (
+                      <button
+                        type="button"
+                        className="emp-memory-badge"
+                        title="该员工有待审核的记忆提案，点击查看"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          syncProfileForm(emp)
+                          setActiveTaskId(null)
+                          setViewMode('manage')
+                          setManageTab('memory')
+                          onSelectEmployee(emp.id)
+                        }}
+                      >
+                        待审记忆
+                        <span className="emp-memory-badge-count">{proposalCount}</span>
+                      </button>
+                    )}
                   </div>
                 </div>
               )
@@ -513,7 +536,8 @@ export function EmployeeDirectoryView({
             className={`emp-tab ${manageTab === 'memory' ? 'active' : ''}`}
             onClick={() => setManageTab('memory')}
           >
-            记忆与提案 ({empProposals.length})
+            记忆与提案
+            {empProposals.length > 0 && <span className="emp-tab-badge">{empProposals.length}</span>}
           </button>
           <button
             type="button"

@@ -1,6 +1,7 @@
 import React, { useState } from 'react'
 import type { BoardTaskItem } from '../../shared.js'
-import { TASK_STATUS_META, formatDisplayTime } from './helpers.js'
+import { BOARD_ATTENTION_META, TASK_STATUS_META, cleanTaskTitle, formatDisplayTime } from './helpers.js'
+import { SelectMenu, type SelectMenuOption } from './SelectMenu.js'
 
 interface BoardTableProps {
   readonly items: readonly BoardTaskItem[]
@@ -9,6 +10,20 @@ interface BoardTableProps {
 }
 
 const PAGE_SIZES = [10, 20, 50] as const
+
+const PAGE_SIZE_OPTIONS: readonly SelectMenuOption[] = PAGE_SIZES.map((size) => ({
+  value: String(size),
+  label: `${size} 条/页`,
+}))
+
+const SOURCE_LABELS: Readonly<Record<string, string>> = {
+  manual: '手动派单',
+  interval: '定时触发',
+  cron: '定时触发',
+  webhook: 'Webhook',
+  im: 'IM 接入',
+  team: '群组 SOP',
+}
 
 export function BoardTable({ items, onOpenTaskDetail, onOpenTeamRun }: BoardTableProps) {
   const [page, setPage] = useState(1)
@@ -23,7 +38,7 @@ export function BoardTable({ items, onOpenTaskDetail, onOpenTeamRun }: BoardTabl
   }
 
   return (
-    <div>
+    <div className="emp-board-table-pane">
       <div className="emp-board-table-wrap">
         <table className="emp-board-table">
           <thead>
@@ -53,11 +68,17 @@ export function BoardTable({ items, onOpenTaskDetail, onOpenTeamRun }: BoardTabl
                     }
                   }}
                 >
-                  <td className="emp-board-table-title">{item.title}</td>
+                  <td className="emp-board-table-title">{cleanTaskTitle(item.title)}</td>
                   <td>{item.assigneeName}</td>
-                  <td>{item.triggerType === 'team' ? '群组 SOP' : item.triggerType}</td>
+                  <td>{SOURCE_LABELS[item.triggerType] ?? item.triggerType}</td>
                   <td>
-                    <span className="emp-pill">{statusLabel}</span>
+                    {item.attention ? (
+                      <span className={BOARD_ATTENTION_META[item.attention].pillClass}>
+                        {BOARD_ATTENTION_META[item.attention].label}
+                      </span>
+                    ) : (
+                      <span className="emp-pill">{statusLabel}</span>
+                    )}
                   </td>
                   <td title={new Date(item.createdAt).toLocaleString()}>
                     {formatDisplayTime(item.createdAt)}
@@ -74,21 +95,15 @@ export function BoardTable({ items, onOpenTaskDetail, onOpenTeamRun }: BoardTabl
           共 {items.length} 条 · 第 {safePage} / {totalPages} 页
         </div>
         <div className="emp-row-actions">
-          <select
-            className="emp-select emp-board-select"
-            value={pageSize}
-            onChange={(e) => {
-              setPageSize(Number(e.target.value))
+          <SelectMenu
+            ariaLabel="每页条数"
+            value={String(pageSize)}
+            options={PAGE_SIZE_OPTIONS}
+            onChange={(next) => {
+              setPageSize(Number(next))
               setPage(1)
             }}
-            aria-label="每页条数"
-          >
-            {PAGE_SIZES.map((sz) => (
-              <option key={sz} value={sz}>
-                {sz} 条/页
-              </option>
-            ))}
-          </select>
+          />
           <button
             type="button"
             className="emp-btn emp-btn-sm"

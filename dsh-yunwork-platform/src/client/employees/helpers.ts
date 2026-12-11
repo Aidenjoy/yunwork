@@ -1,10 +1,14 @@
 import {
   YUNWORK_IM_BRIDGE_PREFIX,
   YUNWORK_WEBHOOK_PREFIX,
+  type BoardAttention,
+  type BoardLaneId,
+  type BoardTaskItem,
   type DigitalEmployeeApprovalPolicy,
   type DigitalEmployeeTaskRun,
   type DigitalEmployeeTaskStatus,
   type DigitalEmployeeTeamMode,
+  type DigitalEmployeeTeamRun,
   type DigitalEmployeeTriggerType,
   type EmployeeMemoryCategory,
   type EmployeeMemoryProposal,
@@ -199,6 +203,195 @@ export function filterTasks(
   })
 }
 
+/**
+ * Why a run is waiting for its owner, and how that reads on the board.
+ *
+ * The three cases share one lane: a person, not the employee, is what unblocks them, so the board
+ * must not scatter them across "running" and "finished" just because the underlying task status
+ * differs.
+ */
+export const BOARD_ATTENTION_META: Record<
+  BoardAttention,
+  { readonly label: string; readonly pillClass: string }
+> = {
+  approval: { label: '待审批', pillClass: 'emp-pill emp-pill-warn' },
+  question: { label: '待补充', pillClass: 'emp-pill emp-pill-info' },
+  confirm: { label: '待确认', pillClass: 'emp-pill emp-pill-info' },
+}
+
+/** The lane a task status belongs to once nothing is waiting on a person. */
+export function boardLaneOfTaskStatus(status: DigitalEmployeeTaskStatus): BoardLaneId {
+  switch (status) {
+    case 'running':
+      return 'running'
+    case 'succeeded':
+      return 'done'
+    case 'queued':
+      return 'waiting'
+    case 'failed':
+    case 'cancelled':
+      return 'failed_cancelled'
+    case 'waiting_approval':
+    default:
+      return 'pending'
+  }
+}
+
+/** The lane a team run status belongs to once nothing is waiting on a person. */
+export function boardLaneOfTeamStatus(status: TeamRunStatus): BoardLaneId {
+  switch (status) {
+    case 'running':
+      return 'running'
+    case 'succeeded':
+      return 'done'
+    case 'queued':
+      return 'waiting'
+    case 'failed':
+    case 'cancelled':
+      return 'failed_cancelled'
+    case 'waiting_confirm':
+    default:
+      return 'pending'
+  }
+}
+
+/** Whether a task is blocked on an approval or a question, and which. */
+export function taskAttention(
+  task: DigitalEmployeeTaskRun,
+  pendingQuestionTaskIds: readonly string[] = [],
+): BoardAttention | undefined {
+  if (task.status === 'waiting_approval') return 'approval'
+  if (pendingQuestionTaskIds.includes(task.id)) return 'question'
+  return undefined
+}
+
+/** Whether a team run stopped for its owner to confirm the step it just produced. */
+export function teamRunAttention(run: DigitalEmployeeTeamRun): BoardAttention | undefined {
+  return run.status === 'waiting_confirm' ? 'confirm' : undefined
+}
+
+/**
+ * The team run holding a task at a human-confirmation gate.
+ *
+ * A task spawned by a team keeps its own status while the run waits, so the run — not the
+ * task — is what the detail page has to read to know it can offer 确认继续 / 取消.
+ */
+export function pendingTeamConfirmForTask(
+  task: Pick<DigitalEmployeeTaskRun, 'teamRunId'>,
+  teamRuns: readonly DigitalEmployeeTeamRun[],
+): DigitalEmployeeTeamRun | undefined {
+  if (!task.teamRunId) return undefined
+  const run = teamRuns.find((item) => item.id === task.teamRunId)
+  return run && teamRunAttention(run) ? run : undefined
+}
+
+/**
+ * Project tasks and team runs into board cards.
+ *
+ * A card whose `attention` is set always lands in the `pending` lane, whatever its raw status says:
+ * an employee that asked a clarifying question is still `running` in the task file, but on the
+ * board it is something only the owner can move.
+ */
+export function buildBoardItems(
+  tasks: readonly DigitalEmployeeTaskRun[],
+  teamRuns: readonly DigitalEmployeeTeamRun[],
+  pendingQuestionTaskIds: readonly string[] = [],
+): BoardTaskItem[] {
+  const items: BoardTaskItem[] = []
+
+  for (const task of tasks) {
+    const attention = taskAttention(task, pendingQuestionTaskIds)
+    items.push({
+      id: task.id,
+      kind: 'task',
+      title: task.prompt || task.summary || task.employeeName,
+      status: task.status,
+      lane: attention ? 'pending' : boardLaneOfTaskStatus(task.status),
+      ...(attention ? { attention } : {}),
+      triggerType: task.triggerType,
+      assigneeId: task.employeeId,
+      assigneeName: task.employeeName,
+      createdAt: task.createdAt,
+      startedAt: task.startedAt,
+      finishedAt: task.finishedAt,
+      summary: task.summary,
+      error: task.error,
+      sessionId: task.sessionId,
+      task,
+    })
+  }
+
+  for (const run of teamRuns) {
+    const attention = teamRunAttention(run)
+    items.push({
+      id: run.id,
+      kind: 'team_run',
+      title: run.goal || run.teamName,
+      status: run.status,
+      lane: attention ? 'pending' : boardLaneOfTeamStatus(run.status),
+      ...(attention ? { attention } : {}),
+      triggerType: 'team',
+      assigneeId: run.teamId,
+      assigneeName: run.teamName,
+      createdAt: run.createdAt,
+      startedAt: run.startedAt,
+      finishedAt: run.finishedAt,
+      error: run.error,
+      teamRun: run,
+    })
+  }
+
+  return items.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+}
+
+/** The board's filter bar state, shared by the view and its tests. */
+export interface BoardFilterState {
+  readonly q: string
+  readonly status: string
+  readonly source: string
+  readonly assigneeId: string
+  readonly range: '7d' | '30d' | '90d' | 'all'
+  /** Keep only the three cards that need a person. */
+  readonly attentionOnly: boolean
+}
+
+/** Apply the filter bar to board cards. */
+export function filterBoardItems(
+  items: readonly BoardTaskItem[],
+  filter: BoardFilterState,
+  nowMs: number = Date.now(),
+): BoardTaskItem[] {
+  const needle = filter.q.trim().toLowerCase()
+  const rangeDays =
+    filter.range === '7d' ? 7 : filter.range === '30d' ? 30 : filter.range === '90d' ? 90 : undefined
+  const cutoffMs = rangeDays !== undefined ? nowMs - rangeDays * 86_400_000 : undefined
+
+  return items.filter((item) => {
+    if (filter.attentionOnly && !item.attention) return false
+    if (filter.status !== 'all' && item.lane !== filter.status && item.status !== filter.status) {
+      return false
+    }
+    if (filter.source !== 'all') {
+      if (filter.source === 'schedule') {
+        if (item.triggerType !== 'cron' && item.triggerType !== 'interval') return false
+      } else if (item.triggerType !== filter.source) {
+        return false
+      }
+    }
+    if (filter.assigneeId !== 'all' && item.assigneeId !== filter.assigneeId) return false
+    if (cutoffMs !== undefined && new Date(item.createdAt).getTime() < cutoffMs) return false
+    if (needle && !`${item.title} ${item.assigneeName} ${item.summary ?? ''}`.toLowerCase().includes(needle)) {
+      return false
+    }
+    return true
+  })
+}
+
+/** How many cards are blocked on a person. */
+export function countBoardAttention(items: readonly BoardTaskItem[]): number {
+  return items.reduce((total, item) => (item.attention ? total + 1 : total), 0)
+}
+
 export function buildWebhookUrl(origin: string, triggerId: string): string {
   const cleanOrigin = origin.trim().replace(/\/+$/, '')
   const cleanTriggerId = encodeURIComponent(triggerId.trim())
@@ -296,6 +489,37 @@ export function formatDisplayTime(iso?: string, now: Date = new Date()): string 
   }
 
   return sameYear ? `${mmdd} ${hhmm}` : `${date.getFullYear()}-${mmdd} ${hhmm}`
+}
+
+/**
+ * Strip the Markdown a model likes to open a task title with, so a board card reads as prose
+ * instead of `## **标题**`. Only leading markers and inline emphasis are removed — the rest of
+ * the sentence is left exactly as the employee wrote it.
+ * @param raw - the stored prompt or summary.
+ * @returns a single line with leading headings, quotes, bullets and emphasis marks removed.
+ */
+export function cleanTaskTitle(raw: string | undefined): string {
+  const text = (raw ?? '').replace(/\s+/g, ' ').trim()
+  if (!text) return ''
+  return text
+    .replace(/^#{1,6}\s*/, '')
+    .replace(/^>+\s*/, '')
+    .replace(/^[*+-]\s+/, '')
+    .replace(/^`{3}[a-zA-Z]*\s*/, '')
+    // Prompts often paste a whole markdown report as the task title; heading hashes can sit
+    // mid-sentence ("根据上一步结果 ## 回归检查表"), so strip them anywhere, not just at the start.
+    .replace(/#{1,6}\s/g, '')
+    .replace(/\*\*|__/g, '')
+    .replace(/`/g, '')
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .trim()
+}
+
+/** A short, single-line摘要 of a goal, for a collapsed run record. */
+export function summariseGoal(goal: string | undefined, maxLength = 80): string {
+  const text = (goal ?? '').replace(/\s+/g, ' ').trim()
+  if (text.length <= maxLength) return text
+  return `${text.slice(0, maxLength)}…`
 }
 
 export type AutoTaskFrequency = 'daily' | 'weekdays' | 'monday' | 'hourly' | 'interval' | 'cron'

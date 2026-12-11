@@ -18,7 +18,9 @@ import {
   triggerTeamRun,
 } from './api.js'
 import { ConfirmModal } from './ConfirmModal.tsx'
-import { TEAM_MODE_LABELS, TEAM_RUN_STATUS_LABELS, formatDisplayTime } from './helpers.js'
+import { MarkdownView } from './MarkdownView.js'
+import { MoreMenu } from './MoreMenu.js'
+import { TEAM_MODE_LABELS, TEAM_RUN_STATUS_LABELS, formatDisplayTime, summariseGoal } from './helpers.js'
 import { ShareBundleModal } from './ShareBundleModal.tsx'
 import { TeamEditorModal } from './TeamEditorModal.tsx'
 
@@ -31,6 +33,46 @@ interface TeamsViewProps {
   readonly onRefreshAll: () => Promise<void>
   readonly onRefreshRuns: () => Promise<void>
   readonly onNotice: (msg: string) => void
+}
+
+/** Runs rendered before the list asks whether to show the rest. */
+const RUN_PAGE_SIZE = 10
+
+function SparkIcon() {
+  return (
+    <svg
+      width="13"
+      height="13"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M8 1.6 9.5 6.5 14.4 8 9.5 9.5 8 14.4 6.5 9.5 1.6 8 6.5 6.5 8 1.6Z" />
+    </svg>
+  )
+}
+
+function ChevronIcon({ open }: { readonly open: boolean }) {
+  return (
+    <svg
+      className={`emp-run-toggle ${open ? 'open' : ''}`}
+      width="14"
+      height="14"
+      viewBox="0 0 14 14"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.6"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M3.5 5.5 7 9l3.5-3.5" />
+    </svg>
+  )
 }
 
 export function TeamsView({
@@ -62,6 +104,8 @@ export function TeamsView({
   const [feedbackByRun, setFeedbackByRun] = useState<Record<string, string>>({})
   const [busyRunId, setBusyRunId] = useState<string | null>(null)
   const [confirmDeleteTeam, setConfirmDeleteTeam] = useState<DigitalEmployeeTeam | null>(null)
+  const [expandedRuns, setExpandedRuns] = useState<Record<string, boolean>>({})
+  const [visibleRuns, setVisibleRuns] = useState(RUN_PAGE_SIZE)
 
   const hasActiveRun = teamRuns.some(
     (r) => r.status === 'queued' || r.status === 'running' || r.status === 'waiting_confirm',
@@ -188,50 +232,60 @@ export function TeamsView({
     }
   }
 
+  const toggleRun = (runId: string) => {
+    setExpandedRuns((prev) => ({ ...prev, [runId]: !prev[runId] }))
+  }
+
+  const shownRuns = teamRuns.slice(0, visibleRuns)
+  const remainingRuns = Math.max(0, teamRuns.length - shownRuns.length)
+
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
-      <div className="yunEmpToolbarGroup">
-        <Button
-          size="sm"
-          onClick={() => {
-            setEditingTeam(undefined)
-            setInitialDraft(undefined)
-            setShowEditor(true)
-          }}
-        >
-          新建团队
-        </Button>
-        <Button size="sm" onClick={() => setShowAiDraftModal(true)}>
-          一句话生成 SOP
-        </Button>
-        <Button size="sm" onClick={() => setShareModal({ mode: 'import' })}>
-          导入团队包
-        </Button>
-        <Button size="sm" onClick={() => setShowInstalledPicker((v) => !v)}>
-          从已安装专家团一键组建
-        </Button>
-        <Button size="sm" variant="ghost" onClick={() => void onRefreshRuns()}>
-          刷新运行记录
-        </Button>
+    <div className="emp-container emp-teams-page">
+      <div className="emp-teams-hero">
+        <div>
+          <h1 className="emp-page-title">团队协作</h1>
+          <p className="emp-page-sub">把多位数字员工编成一条 SOP，按步骤交接、在关键节点等你确认。</p>
+        </div>
+        <div className="emp-teams-actions">
+          <Button
+            size="sm"
+            variant="primary"
+            onClick={() => {
+              setEditingTeam(undefined)
+              setInitialDraft(undefined)
+              setShowEditor(true)
+            }}
+          >
+            新建团队
+          </Button>
+          <Button size="sm" variant="outline" icon={<SparkIcon />} onClick={() => setShowAiDraftModal(true)}>
+            一句话生成 SOP
+          </Button>
+          <Button size="sm" variant="outline" onClick={() => setShareModal({ mode: 'import' })}>
+            导入
+          </Button>
+          <Button size="sm" variant="outline" onClick={() => setShowInstalledPicker((v) => !v)}>
+            从专家团组建
+          </Button>
+          <Button size="sm" variant="outline" onClick={() => void onRefreshRuns()}>
+            刷新
+          </Button>
+        </div>
       </div>
 
       {showInstalledPicker ? (
         <div>
-          <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 8 }}>
-            选择已安装的专家团
-          </div>
+          <div className="emp-detail-section-title">选择已安装的专家团</div>
           {installedTeams.length === 0 ? (
-            <div className="yunEmpNotice">暂无已安装专家团，可前往「专家·技能·连接器」安装。</div>
+            <div className="yunEmpNotice">暂无已安装专家团，可前往「能力与资源」安装。</div>
           ) : (
             <div className="yunEmpGrid">
               {installedTeams.map((item) => (
                 <div key={item.id} className="yunEmpCard">
                   <h3 className="yunEmpCardTitle">{item.name}</h3>
-                  <div style={{ fontSize: 12, color: 'var(--dsw-alias-label-secondary)' }}>
-                    {item.summary || '已安装专家团'}
-                  </div>
+                  <div className="yunEmpCardSub">{item.summary || '已安装专家团'}</div>
                   <div className="yunEmpCardActions">
-                    <Button size="sm" onClick={() => void handleCreateFromInstalled(item)}>
+                    <Button size="sm" variant="outline" onClick={() => void handleCreateFromInstalled(item)}>
                       一键组建团队
                     </Button>
                   </div>
@@ -243,7 +297,7 @@ export function TeamsView({
       ) : null}
 
       {teams.length === 0 ? (
-        <div className="yunEmpEmpty">暂无数字员工团队，点击上方「新建团队」开始编排 SOP。</div>
+        <div className="yunEmpEmpty">暂无数字员工团队，点击右上角「新建团队」开始编排 SOP。</div>
       ) : (
         <div className="yunEmpGrid">
           {teams.map((team) => (
@@ -254,7 +308,7 @@ export function TeamsView({
                   el.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
                 }
               }}
-              className="yunEmpCard"
+              className="yunEmpCard emp-team-card"
               style={
                 selectedTeamId === team.id
                   ? { borderColor: 'var(--dsw-alias-brand-primary)' }
@@ -269,7 +323,7 @@ export function TeamsView({
                 <Tag>{TEAM_MODE_LABELS[team.mode]}</Tag>
               </div>
 
-              <div className="yunEmpFlowTrack">
+              <div className="yunEmpFlowTrack emp-team-flow">
                 {team.steps.map((s, idx) => {
                   const empName =
                     employees.find((e) => e.id === s.employeeId)?.name ?? s.employeeId
@@ -291,9 +345,11 @@ export function TeamsView({
                 })}
               </div>
 
-              <div className="yunEmpCardActions">
+              <div className="yunEmpCardActions emp-team-actions">
                 <Button
                   size="sm"
+                  variant="primary"
+                  className="emp-team-actions-primary"
                   onClick={() => {
                     setTriggeringTeam(team)
                     setGoalInput('')
@@ -303,7 +359,7 @@ export function TeamsView({
                 </Button>
                 <Button
                   size="sm"
-                  variant="ghost"
+                  variant="outline"
                   onClick={() => {
                     setEditingTeam(team)
                     setInitialDraft(undefined)
@@ -312,15 +368,20 @@ export function TeamsView({
                 >
                   编辑 SOP
                 </Button>
-                <Button size="sm" variant="ghost" onClick={() => setHistoryTeam(team)}>
+                <Button size="sm" variant="outline" onClick={() => setHistoryTeam(team)}>
                   版本 ({team.revisions?.length ?? 0})
                 </Button>
-                <Button size="sm" variant="ghost" onClick={() => void handleExportTeam(team)}>
-                  导出
-                </Button>
-                <Button size="sm" variant="ghost" onClick={() => setConfirmDeleteTeam(team)}>
-                  删除
-                </Button>
+                <MoreMenu
+                  ariaLabel={`${team.name} 的更多操作`}
+                  items={[
+                    { id: 'export', label: '导出团队包' },
+                    { id: 'delete', label: '删除团队', danger: true },
+                  ]}
+                  onSelect={(id) => {
+                    if (id === 'export') void handleExportTeam(team)
+                    if (id === 'delete') setConfirmDeleteTeam(team)
+                  }}
+                />
               </div>
             </div>
           ))}
@@ -328,100 +389,127 @@ export function TeamsView({
       )}
 
       <div>
-        <div style={{ fontSize: 14, fontWeight: 600, marginBottom: 10 }}>
-          团队协作运行记录 ({teamRuns.length})
+        <div className="emp-board-head">
+          <div className="emp-board-head-title">
+            <h2 className="emp-section-title">团队协作运行记录</h2>
+            <span className="emp-board-head-hint">共 {teamRuns.length} 条</span>
+          </div>
         </div>
         {teamRuns.length === 0 ? (
           <div className="yunEmpEmpty">暂无团队协作运行记录</div>
         ) : (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            {teamRuns.map((run) => {
+          <div className="emp-run-list">
+            {shownRuns.map((run) => {
               const isBusy = busyRunId === run.id
               const canCancel =
                 run.status === 'queued' || run.status === 'running' || run.status === 'waiting_confirm'
               const currentStep = run.steps[run.currentStepIndex]
-
+              const expanded = Boolean(expandedRuns[run.id])
+              const finishedSteps = run.steps.filter((step) => step.status === 'succeeded').length
               return (
-                <div key={run.id} className="yunEmpCard">
-                  <div className="yunEmpCardHead">
-                    <div>
-                      <h3 className="yunEmpCardTitle">
-                        {run.teamName} · {run.id}
-                      </h3>
-                      <p className="yunEmpCardSub">
-                        {TEAM_MODE_LABELS[run.mode]} ·{' '}
-                        <span title={new Date(run.createdAt).toLocaleString()}>
-                          {formatDisplayTime(run.createdAt)}
-                        </span>
-                      </p>
-                    </div>
-                    <Tag>{TEAM_RUN_STATUS_LABELS[run.status]}</Tag>
-                  </div>
-
-                  <div style={{ fontSize: 13 }}>目标：{run.goal}</div>
-
-                  <div className="yunEmpStepChain">
-                    {run.steps.map((step) => (
-                      <span key={step.stepId} className="yunEmpStepPill">
-                        {step.roleLabel} ({step.employeeName}): {TEAM_RUN_STATUS_LABELS[step.status]}
+                <div key={run.id} className="emp-run">
+                  <button
+                    type="button"
+                    className="emp-run-head"
+                    aria-expanded={expanded}
+                    title={`运行记录 ${run.id}`}
+                    onClick={() => toggleRun(run.id)}
+                  >
+                    <span className="emp-run-head-main">
+                      <span className="emp-run-title">{run.teamName}</span>
+                      <span className="emp-run-goal">{summariseGoal(run.goal) || '无目标说明'}</span>
+                    </span>
+                    <span className="emp-run-meta">
+                      <span className="emp-pill">
+                        步骤 {finishedSteps}/{run.steps.length}
                       </span>
-                    ))}
-                  </div>
+                      <Tag>{TEAM_RUN_STATUS_LABELS[run.status]}</Tag>
+                      <span title={new Date(run.createdAt).toLocaleString()}>
+                        {formatDisplayTime(run.createdAt)}
+                      </span>
+                    </span>
+                    <ChevronIcon open={expanded} />
+                  </button>
 
                   {run.status === 'waiting_confirm' && currentStep ? (
-                    <div className="yunEmpApprovalBox">
-                      <strong>步骤「{currentStep.roleLabel}」已完成，等待人工确认后进入下一步</strong>
-                      {currentStep.output ? (
-                        <div style={{ fontSize: 12, whiteSpace: 'pre-wrap' }}>
-                          {currentStep.output.slice(0, 400)}
+                    <div className="emp-run-body">
+                      <div className="yunEmpApprovalBox">
+                        <strong>步骤「{currentStep.roleLabel}」已完成，等待人工确认后进入下一步</strong>
+                        {currentStep.output ? (
+                          <div className="emp-run-md">
+                            <MarkdownView source={currentStep.output} />
+                          </div>
+                        ) : null}
+                        <div className="emp-run-confirm">
+                          <input
+                            className="yunEmpInput"
+                            style={{ flex: 1 }}
+                            value={feedbackByRun[run.id] ?? ''}
+                            onChange={(e) =>
+                              setFeedbackByRun((prev) => ({ ...prev, [run.id]: e.target.value }))
+                            }
+                            placeholder="补充确认意见（可选，将注入下一步）"
+                          />
+                          <Button
+                            size="sm"
+                            variant="primary"
+                            disabled={isBusy}
+                            onClick={() => void handleConfirm(run.id, 'approve')}
+                          >
+                            确认进入下一步
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={isBusy}
+                            onClick={() => void handleConfirm(run.id, 'reject')}
+                          >
+                            驳回终止
+                          </Button>
                         </div>
-                      ) : null}
-                      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                        <input
-                          className="yunEmpInput"
-                          style={{ flex: 1 }}
-                          value={feedbackByRun[run.id] ?? ''}
-                          onChange={(e) =>
-                            setFeedbackByRun((prev) => ({ ...prev, [run.id]: e.target.value }))
-                          }
-                          placeholder="补充确认意见（可选，将注入下一步）"
-                        />
-                        <Button
-                          size="sm"
-                          disabled={isBusy}
-                          onClick={() => void handleConfirm(run.id, 'approve')}
-                        >
-                          确认进入下一步
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          disabled={isBusy}
-                          onClick={() => void handleConfirm(run.id, 'reject')}
-                        >
-                          驳回终止
-                        </Button>
                       </div>
                     </div>
                   ) : null}
 
-                  {run.finalOutput ? (
-                    <div className="yunEmpNotice" style={{ whiteSpace: 'pre-wrap' }}>
-                      最终交付：{run.finalOutput.slice(0, 600)}
-                    </div>
-                  ) : null}
-                  {run.error ? <div className="yunEmpNotice">错误：{run.error}</div> : null}
+                  {expanded ? (
+                    <div className="emp-run-body">
+                      <div className="yunEmpStepChain">
+                        {run.steps.map((step) => (
+                          <span key={step.stepId} className="yunEmpStepPill">
+                            {step.roleLabel}（{step.employeeName}）· {TEAM_RUN_STATUS_LABELS[step.status]}
+                          </span>
+                        ))}
+                      </div>
 
-                  {canCancel ? (
-                    <div className="yunEmpCardActions">
-                      <Button size="sm" disabled={isBusy} onClick={() => void handleCancel(run.id)}>
-                        取消
-                      </Button>
+                      {run.finalOutput ? (
+                        <div className="emp-run-md">
+                          <MarkdownView source={run.finalOutput} />
+                        </div>
+                      ) : null}
+                      {run.error ? <div className="yunEmpNotice">错误：{run.error}</div> : null}
+
+                      {canCancel ? (
+                        <div className="emp-run-confirm">
+                          <Button size="sm" variant="outline" disabled={isBusy} onClick={() => void handleCancel(run.id)}>
+                            取消运行
+                          </Button>
+                        </div>
+                      ) : null}
                     </div>
                   ) : null}
                 </div>
               )
             })}
+            {remainingRuns > 0 && (
+              <Button
+                size="sm"
+                variant="outline"
+                className="emp-run-more"
+                onClick={() => setVisibleRuns((prev) => prev + RUN_PAGE_SIZE)}
+              >
+                加载更多（还有 {remainingRuns} 条）
+              </Button>
+            )}
           </div>
         )}
       </div>
@@ -462,6 +550,7 @@ export function TeamsView({
               </Button>
               <Button
                 size="sm"
+                variant="primary"
                 disabled={aiDrafting || !aiDraftPrompt.trim()}
                 onClick={() => void handleGenerateTeamDraft()}
               >
@@ -503,6 +592,7 @@ export function TeamsView({
                         ) : (
                           <Button
                             size="sm"
+                            variant="outline"
                             disabled={rollingBackId === rev.revisionId}
                             onClick={() => void handleRollback(historyTeam.id, rev.revisionId)}
                           >
@@ -557,7 +647,7 @@ export function TeamsView({
               <Button size="sm" variant="ghost" onClick={() => setTriggeringTeam(null)}>
                 取消
               </Button>
-              <Button size="sm" disabled={!goalInput.trim()} onClick={() => void handleTriggerRun()}>
+              <Button size="sm" variant="primary" disabled={!goalInput.trim()} onClick={() => void handleTriggerRun()}>
                 确认发起
               </Button>
             </div>

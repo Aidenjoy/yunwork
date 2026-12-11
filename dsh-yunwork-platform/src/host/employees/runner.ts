@@ -1033,6 +1033,11 @@ export class DigitalEmployeeRuntime {
     return this.pendingQuestionsByTask.get(taskId)?.data
   }
 
+  /** Task ids currently blocked on a question the owner still has to answer. */
+  getPendingQuestionTaskIds(): string[] {
+    return [...this.pendingQuestionsByTask.keys()]
+  }
+
   answerUserQuestion(input: {
     readonly taskId: string
     readonly answers?: ReadonlyArray<{
