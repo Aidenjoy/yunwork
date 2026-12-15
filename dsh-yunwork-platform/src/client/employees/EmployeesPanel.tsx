@@ -156,7 +156,6 @@ export function EmployeesPanel({
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null)
   const [selectedTeamId, setSelectedTeamId] = useState<string | null>(null)
   const [detailTaskId, setDetailTaskId] = useState<string | null>(null)
-  const [directoryManageTab, setDirectoryManageTab] = useState<'memory' | null>(null)
   const [detailAutoTask, setDetailAutoTask] = useState<{ employeeId: string; triggerId: string } | null>(null)
   const [pendingQuestionTaskIds, setPendingQuestionTaskIds] = useState<readonly string[]>([])
 
@@ -544,7 +543,6 @@ export function EmployeesPanel({
               connectors={connectors}
               selectedEmployeeId={selectedEmployeeId}
               selectedTaskId={selectedTaskId}
-              initialManageTab={directoryManageTab}
               onSelectEmployee={(id) => {
                 setSelectedEmployeeId(id)
                 setSelectedTaskId(null)
@@ -575,11 +573,6 @@ export function EmployeesPanel({
               onCancelTask={async (taskId) => {
                 await cancelTask(taskId)
                 showToast('任务已取消', 'info')
-                await refreshAll(true)
-              }}
-              onRetryTask={async (taskId) => {
-                await retryTask(taskId)
-                showToast('已重新派发任务', 'success')
                 await refreshAll(true)
               }}
               onResolveProposal={async (proposalId, decision) => {

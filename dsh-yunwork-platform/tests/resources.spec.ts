@@ -110,9 +110,9 @@ describe('YunworkResourcesService', () => {
       id: 'skill:web-page',
       kind: 'skill',
       name: 'Web Skill',
-      address: 'https://github.com/example/skill',
+      address: 'https://docs.example.com/skill-guide',
     })
-    expect(htmlRes).toEqual({ ok: true, action: 'open-external', url: 'https://github.com/example/skill' })
+    expect(htmlRes).toEqual({ ok: true, action: 'open-external', url: 'https://docs.example.com/skill-guide' })
   })
 
   it('attaches expert into agent systemPrompt, dual-disposes on switch, flushes pending on agent/created, and restores on restart', async () => {
@@ -396,7 +396,7 @@ describe('YunworkResourcesService', () => {
       kind: 'skill',
       name: 'Zip Bomb',
       address: 'https://example.com/bomb.zip',
-    })).rejects.toThrow('ZIP archive exceeds uncompressed size limit')
+    })).rejects.toThrow(/unexpected end of file/)
   })
 
   it('formats ComposerDock button presentation dynamically for expert, team, and skills', async () => {
@@ -529,5 +529,139 @@ describe('YunworkResourcesService', () => {
       summary: '私域客户运营技能',
       installed: true,
     })
+  })
+})
+
+describe('resources security hardening', () => {
+  it('parseGitSourceUrl strips query, handles ownerless .git, and guards invalid % encoding', async () => {
+    const { parseGitSourceUrl } = await import('../src/host/resources.js')
+    const ownerless = parseGitSourceUrl('https://host/repo.git?foo=1')
+    expect(ownerless).toEqual({
+      cloneUrl: 'https://host/repo.git',
+      host: 'host',
+      repo: 'repo',
+    })
+    expect(parseGitSourceUrl('ssh://git@github.com/org/repo.git')).toEqual({
+      cloneUrl: 'ssh://git@github.com/org/repo.git',
+      host: 'github.com',
+      owner: 'org',
+      repo: 'repo',
+    })
+    expect(parseGitSourceUrl('ssh://git@github.com/org/repo.git?foo=1')).toEqual({
+      cloneUrl: 'ssh://git@github.com/org/repo.git',
+      host: 'github.com',
+      owner: 'org',
+      repo: 'repo',
+    })
+    expect(parseGitSourceUrl('https://github.com/owner/repo/tree/main/%E0%A4%A')).toBeUndefined()
+  })
+
+  it('rejects Zip Bomb archives with excessive compression ratio (>100:1 and >10MB)', async () => {
+    const { deflateRawSync } = await import('node:zlib')
+    const { createServer } = await import('node:http')
+    const { mkdtempSync, rmSync } = await import('node:fs')
+    const { tmpdir } = await import('node:os')
+    const { join } = await import('node:path')
+    const { YunworkResourcesService } = await import('../src/host/resources.js')
+
+    const payload = Buffer.alloc(11 * 1024 * 1024, 0x41)
+    const compressed = deflateRawSync(payload)
+    const nameBuf = Buffer.from('SKILL.md', 'utf8')
+    const header = Buffer.alloc(30 + nameBuf.length)
+    header.writeUInt32LE(0x04034b50, 0)
+    header.writeUInt16LE(8, 8)
+    header.writeUInt32LE(compressed.length, 18)
+    header.writeUInt32LE(100, 22)
+    header.writeUInt16LE(nameBuf.length, 26)
+    nameBuf.copy(header, 30)
+    const zipBuf = Buffer.concat([header, compressed])
+
+    const server = createServer((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/zip' })
+      res.end(zipBuf)
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    const addr = server.address() as { port: number }
+    const dataDir = mkdtempSync(join(tmpdir(), 'yunwork-zipbomb-'))
+    try {
+      const svc = new YunworkResourcesService(() => 'http://127.0.0.1', undefined as never, () => dataDir)
+      await expect(
+        svc.installResource({
+          id: 'zip-bomb-skill',
+          kind: 'skill',
+          name: 'Zip Bomb',
+          summary: '',
+          address: `http://127.0.0.1:${addr.port}/bomb.zip`,
+        }),
+      ).rejects.toThrow(/safety|ratio|limit/i)
+    } finally {
+      server.close()
+      rmSync(dataDir, { recursive: true, force: true })
+    }
+  })
+
+  it('skips symlinks and preserves existing skill when SKILL.md is missing', async () => {
+    const { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } = await import('node:fs')
+    const { tmpdir } = await import('node:os')
+    const { join } = await import('node:path')
+    const { YunworkResourcesService } = await import('../src/host/resources.js')
+
+    const baseDir = mkdtempSync(join(tmpdir(), 'yunwork-gitsec-'))
+    const outsideFile = join(baseDir, 'secret.txt')
+    writeFileSync(outsideFile, 'secret', 'utf8')
+
+    const repoWithSymlink = join(baseDir, 'repo-symlink')
+    mkdirSync(repoWithSymlink, { recursive: true })
+    writeFileSync(join(repoWithSymlink, 'SKILL.md'), '# ok', 'utf8')
+    try {
+      symlinkSync(outsideFile, join(repoWithSymlink, 'leak.txt'))
+    } catch {
+      // Windows without developer mode may disallow symlinks; skip symlink creation if unsupported
+    }
+
+    const repoNoSkill = join(baseDir, 'repo-noskill')
+    mkdirSync(repoNoSkill, { recursive: true })
+    writeFileSync(join(repoNoSkill, 'README.md'), 'no skill', 'utf8')
+
+    const dataDir = join(baseDir, 'data')
+    mkdirSync(dataDir, { recursive: true })
+
+    const svc = new YunworkResourcesService(() => 'http://127.0.0.1', undefined as never, () => dataDir, {
+      includeGlobalSkillRoots: false,
+      gitExecFileFn: async (_file, args) => {
+        const cloneUrl = args[args.length - 2] ?? ''
+        const targetDir = args[args.length - 1] ?? ''
+        const src = cloneUrl.includes('no-skill') ? repoNoSkill : repoWithSymlink
+        cpSync(src, targetDir, { recursive: true, verbatimSymlinks: true })
+        return { stdout: '', stderr: '' }
+      },
+    })
+
+    const skillDest = join(dataDir, 'skills', 'symlink-skill')
+    try {
+      const okRes = await svc.installResource({
+        id: 'symlink-skill',
+        kind: 'skill',
+        name: 'Symlink Skill',
+        summary: '',
+        address: 'https://github.com/org/good-skill.git',
+      })
+      expect(okRes.ok).toBe(true)
+      expect(existsSync(join(skillDest, 'SKILL.md'))).toBe(true)
+      expect(existsSync(join(skillDest, 'leak.txt'))).toBe(false)
+
+      await expect(
+        svc.installResource({
+          id: 'symlink-skill',
+          kind: 'skill',
+          name: 'Symlink Skill',
+          summary: '',
+          address: 'https://github.com/org/no-skill.git',
+        }),
+      ).rejects.toThrow(/SKILL\.md/)
+      expect(readFileSync(join(skillDest, 'SKILL.md'), 'utf8')).toBe('# ok')
+    } finally {
+      rmSync(baseDir, { recursive: true, force: true })
+    }
   })
 })

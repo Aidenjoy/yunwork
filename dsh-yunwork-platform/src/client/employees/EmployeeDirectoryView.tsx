@@ -63,7 +63,6 @@ interface EmployeeDirectoryViewProps {
   readonly onDispatchTask: (employeeId: string, prompt: string) => Promise<void>
   readonly onApproveTask: (taskId: string, approved: boolean) => Promise<void>
   readonly onCancelTask: (taskId: string) => Promise<void>
-  readonly onRetryTask: (taskId: string) => Promise<void>
   readonly onResolveProposal: (proposalId: string, decision: 'approved' | 'rejected') => Promise<void>
   readonly onOpenSession?: (sessionId: string) => void
   readonly onCopySessionId: (sessionId: string) => void
@@ -161,7 +160,6 @@ export function EmployeeDirectoryView({
   onDispatchTask,
   onApproveTask,
   onCancelTask,
-  onRetryTask,
   onResolveProposal,
   onOpenSession,
   onCopySessionId,
@@ -364,8 +362,11 @@ export function EmployeeDirectoryView({
     onToast,
   ])
 
+  const canRetryActiveTask =
+    activeTask !== null && (activeTask.status === 'failed' || activeTask.status === 'cancelled')
+
   const handleRetryActiveTask = useCallback(async () => {
-    if (!selected || !activeTask || sending || generating) return
+    if (!selected || !canRetryActiveTask || !activeTask || sending || generating) return
     setSending(true)
     try {
       const res = await triggerTask({
@@ -1055,7 +1056,7 @@ export function EmployeeDirectoryView({
                 取消
               </button>
             )}
-            {activeTask && (activeTask.status === 'failed' || activeTask.status === 'cancelled') && (
+            {canRetryActiveTask && (
               <button
                 type="button"
                 className="emp-btn emp-btn-sm"
@@ -1123,7 +1124,7 @@ export function EmployeeDirectoryView({
                       >
                         {copiedKey === `msg-${msg.id}` ? '已复制' : '复制'}
                       </button>
-                      {!generating && msg.role === 'assistant' && (
+                      {canRetryActiveTask && msg.role === 'assistant' && (
                         <button
                           type="button"
                           className="emp-msg-action"

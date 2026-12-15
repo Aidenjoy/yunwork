@@ -276,4 +276,73 @@ describe('model fallback and in-place retry', () => {
     expect(retried.status).toBe('running')
     runtime.dispose()
   })
+
+  it('rejects retry when task is running or waiting_approval', async () => {
+    const runtime = new DigitalEmployeeRuntime({ profileDir: makeTempDir() })
+    runtime.setSessionController({
+      create: async () => ({ sessionId: 'sess-1' }),
+      prompt: async () => ({ accepted: true }),
+    })
+    const { employee } = await runtime.registry.save({ name: '值班员', roleTitle: '值班' })
+    const task = await runtime.taskStore.create({
+      employeeId: employee.id,
+      employeeName: employee.name,
+      triggerType: 'manual',
+      prompt: '巡检',
+    })
+    await runtime.taskStore.update(task.id, (cur) => ({ ...cur, status: 'waiting_approval' }))
+
+    await expect(
+      handleTaskTriggerRequest({ employeeId: employee.id, prompt: '巡检', reuseTaskId: task.id, retry: true }, runtime),
+    ).rejects.toThrow(/正在执行或等待审批中/)
+
+    await runtime.taskStore.update(task.id, (cur) => ({ ...cur, status: 'running' }))
+    await expect(
+      handleTaskTriggerRequest({ employeeId: employee.id, prompt: '巡检', reuseTaskId: task.id, retry: true }, runtime),
+    ).rejects.toThrow(/正在执行或等待审批中/)
+    runtime.dispose()
+  })
+
+  it('falls back to available host model when employee.defaultModel is delisted and clears stale output/summary on retry', async () => {
+    const selected: SelectedModel[] = []
+    let sid = 0
+    const runtime = new DigitalEmployeeRuntime({
+      profileDir: makeTempDir(),
+      resolveAvailableModels: () => ({
+        items: [{ id: 'deepseek-v4.1-flash', provider: 'llm-pi-ai' }],
+        defaultModelId: 'deepseek-v4.1-flash',
+      }),
+    })
+    runtime.setSessionController({
+      create: async () => ({ sessionId: `sess-${++sid}` }),
+      selectModel: async (req) => {
+        selected.push({ sessionId: req.sessionId, provider: req.provider, model: req.model })
+        return undefined
+      },
+      prompt: async () => ({ accepted: true }),
+    })
+    const { employee } = await runtime.registry.save({
+      name: '值班员',
+      roleTitle: '值班',
+      defaultModel: 'delisted-model-old',
+    } as never)
+
+    const { task } = await handleTaskTriggerRequest({ employeeId: employee.id, prompt: '巡检' }, runtime)
+    expect(selected).toEqual([{ sessionId: 'sess-1', provider: 'llm-pi-ai', model: 'deepseek-v4.1-flash' }])
+
+    await runtime.taskStore.update(task.id, (cur) => ({
+      ...cur,
+      status: 'failed',
+      output: 'old output',
+      summary: 'old summary',
+      error: 'err',
+    }))
+    const { task: retried } = await handleTaskTriggerRequest(
+      { employeeId: employee.id, prompt: '巡检', reuseTaskId: task.id, retry: true },
+      runtime,
+    )
+    expect(retried.output).toBeUndefined()
+    expect(retried.summary).toBeUndefined()
+    runtime.dispose()
+  })
 })

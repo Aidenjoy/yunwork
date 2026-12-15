@@ -1,10 +1,29 @@
+import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  closeSync,
+  cpSync,
+  createWriteStream,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  readSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import http from 'node:http'
 import https from 'node:https'
-import { homedir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
+import { Readable, Transform } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
 import tls from 'node:tls'
+import { promisify } from 'node:util'
 import { inflateRawSync } from 'node:zlib'
 import {
   sameResource,
@@ -194,11 +213,11 @@ export function extractTeamMembers(
   return []
 }
 
+const execFileAsync = promisify(execFile)
 const MAX_CACHE_TTL_MS = 30_000
 const REQUEST_TIMEOUT_MS = 15_000
-const MAX_DOWNLOAD_BYTES = 10 * 1024 * 1024
 const MAX_ZIP_ENTRIES = 128
-const MAX_ZIP_UNCOMPRESSED_BYTES = 50 * 1024 * 1024
+const MAX_DOWNLOAD_SAFETY_BYTES = 256 * 1024 * 1024
 
 export interface ResourcesQuery {
   readonly kind?: string
@@ -303,14 +322,35 @@ export async function fetchWithProxy (
         currentUrl = nextUrl.toString()
         continue
       }
-      const arr = new Uint8Array(await res.arrayBuffer())
-      if (arr.byteLength > MAX_DOWNLOAD_BYTES) {
-        throw new Error('Response exceeds maximum allowed size')
+      const contentLenHeader = res.headers.get('content-length')
+      const contentLen = contentLenHeader ? Number(contentLenHeader) : NaN
+      if (Number.isFinite(contentLen) && contentLen > MAX_DOWNLOAD_SAFETY_BYTES) {
+        throw new Error('下载文件体积超出 256MB 安全上限，已中止下载')
+      }
+      let bodyBuf: Buffer
+      if (res.body) {
+        const chunks: Buffer[] = []
+        let totalBytes = 0
+        for await (const chunk of Readable.fromWeb(res.body as unknown as import('node:stream/web').ReadableStream)) {
+          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array)
+          totalBytes += buf.length
+          if (totalBytes > MAX_DOWNLOAD_SAFETY_BYTES) {
+            throw new Error('下载文件体积超出 256MB 安全上限，已中止下载')
+          }
+          chunks.push(buf)
+        }
+        bodyBuf = Buffer.concat(chunks, totalBytes)
+      } else {
+        const arr = new Uint8Array(await res.arrayBuffer())
+        if (arr.byteLength > MAX_DOWNLOAD_SAFETY_BYTES) {
+          throw new Error('下载文件体积超出 256MB 安全上限，已中止下载')
+        }
+        bodyBuf = Buffer.from(arr)
       }
       return {
         status: res.status,
         contentType: (res.headers.get('content-type') ?? '').toLowerCase(),
-        body: Buffer.from(arr),
+        body: bodyBuf,
       }
     }
     throw new Error('Too many redirects')
@@ -333,12 +373,21 @@ export async function fetchWithProxy (
         })
         return
       }
+      const rawLen = res.headers['content-length']
+      const lenStr = Array.isArray(rawLen) ? rawLen[0] : rawLen
+      const contentLen = lenStr ? Number(lenStr) : NaN
+      if (Number.isFinite(contentLen) && contentLen > MAX_DOWNLOAD_SAFETY_BYTES) {
+        res.destroy()
+        reject(new Error('下载文件体积超出 256MB 安全上限，已中止下载'))
+        return
+      }
       const chunks: Buffer[] = []
-      let total = 0
+      let totalBytes = 0
       res.on('data', (chunk: Buffer) => {
-        total += chunk.length
-        if (total > MAX_DOWNLOAD_BYTES) {
-          res.destroy(new Error('Response exceeds maximum allowed size'))
+        totalBytes += chunk.length
+        if (totalBytes > MAX_DOWNLOAD_SAFETY_BYTES) {
+          res.destroy()
+          reject(new Error('下载文件体积超出 256MB 安全上限，已中止下载'))
           return
         }
         chunks.push(chunk)
@@ -427,6 +476,274 @@ function isValidHttpUrl (raw: unknown): raw is string {
   }
 }
 
+export interface ParsedGitSource {
+  readonly cloneUrl: string
+  readonly ref?: string
+  readonly subpath?: string
+  readonly host?: string
+  readonly owner?: string
+  readonly repo?: string
+}
+
+const DIRECT_FILE_EXT_RE = /\.(?:zip|tar\.gz|tgz|json|md)$/i
+const GIT_HOSTS = new Set(['github.com', 'gitcode.com', 'gitee.com', 'gitlab.com'])
+
+export function parseGitSourceUrl (raw: string): ParsedGitSource | undefined {
+  const trimmed = raw.trim()
+  if (!trimmed || trimmed.startsWith('-') || /\s/.test(trimmed)) return undefined
+
+  // Split optional #ref fragment
+  const hashIdx = trimmed.indexOf('#')
+  const basePart = hashIdx >= 0 ? trimmed.slice(0, hashIdx) : trimmed
+  const refFragment = hashIdx >= 0 ? trimmed.slice(hashIdx + 1).trim() || undefined : undefined
+  if (refFragment && refFragment.startsWith('-')) return undefined
+
+  // Exclude direct archive / doc links
+  const pathWithoutQuery = basePart.split('?')[0] ?? basePart
+  if (DIRECT_FILE_EXT_RE.test(pathWithoutQuery)) return undefined
+
+  // 1. SCP-style git@host:owner/repo(.git)?
+  const scpMatch = /^git@([A-Za-z0-9.-]+):([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+?)(?:\.git)?\/?$/.exec(basePart)
+  if (scpMatch) {
+    const [, host, owner, repo] = scpMatch
+    if (!host || !owner || !repo || host.startsWith('-')) return undefined
+    return {
+      cloneUrl: `git@${host}:${owner}/${repo}.git`,
+      ...(refFragment ? { ref: refFragment } : {}),
+      host: host.toLowerCase(),
+      owner,
+      repo,
+    }
+  }
+
+  let u: URL
+  try {
+    u = new URL(basePart)
+  } catch {
+    return undefined
+  }
+  if (u.protocol !== 'https:' && u.protocol !== 'http:' && u.protocol !== 'ssh:') return undefined
+  if (u.hostname.startsWith('-')) return undefined
+
+  const host = u.hostname.toLowerCase()
+  const cleanPath = u.pathname.replace(/^\/+|\/+$/g, '')
+  const parts = cleanPath ? cleanPath.split('/') : []
+
+  // 2. Explicit .git suffix
+  if (cleanPath.toLowerCase().endsWith('.git')) {
+    const cleanCloneUrl = (u.protocol === 'http:' || u.protocol === 'https:')
+      ? `${u.origin}${u.pathname}`
+      : (basePart.split('?')[0] ?? basePart)
+    const owner = parts.length >= 2 ? parts[0] : undefined
+    const rawRepo = parts.length >= 2 ? parts[1] : parts[0]
+    const repo = rawRepo ? rawRepo.replace(/\.git$/i, '') : undefined
+    return {
+      cloneUrl: cleanCloneUrl,
+      ...(refFragment ? { ref: refFragment } : {}),
+      host,
+      ...(owner ? { owner } : {}),
+      ...(repo ? { repo } : {}),
+    }
+  }
+
+  // 3. Known Git hosting platforms (root or /tree/<branch>/<subpath>)
+  if (GIT_HOSTS.has(host) && parts.length >= 2) {
+    const owner = parts[0]!
+    const repo = parts[1]!.replace(/\.git$/i, '')
+    if (!owner || !repo) return undefined
+    if (parts.length === 2) {
+      return {
+        cloneUrl: `https://${host}/${owner}/${repo}.git`,
+        ...(refFragment ? { ref: refFragment } : {}),
+        host,
+        owner,
+        repo,
+      }
+    }
+    if (parts[2] === 'tree' && parts.length >= 4 && parts[3]) {
+      const ref = parts[3]
+      if (ref.startsWith('-')) return undefined
+      let subpath: string
+      try {
+        subpath = parts.slice(4).map(s => decodeURIComponent(s)).join('/')
+      } catch {
+        return undefined
+      }
+      if (subpath && (subpath.startsWith('/') || subpath.split('/').some(seg => seg === '..'))) {
+        return undefined
+      }
+      return {
+        cloneUrl: `https://${host}/${owner}/${repo}.git`,
+        ref,
+        ...(subpath ? { subpath } : {}),
+        host,
+        owner,
+        repo,
+      }
+    }
+  }
+
+  return undefined
+}
+
+export type GitExecFileFn = (
+  file: string,
+  args: readonly string[],
+  options: { readonly env?: NodeJS.ProcessEnv; readonly timeout?: number; readonly signal?: AbortSignal },
+) => Promise<{ readonly stdout: string; readonly stderr: string }>
+
+export async function fetchToTempFile (
+  urlString: string,
+  destPath: string,
+  signal?: AbortSignal,
+  redirectsLeft = 5,
+): Promise<{ status: number; contentType: string }> {
+  const url = new URL(urlString)
+  const proxyUrl = resolveProxyForUrl(url)
+  if (!proxyUrl) {
+    let currentUrl = urlString
+    for (let hop = 0; hop <= redirectsLeft; hop += 1) {
+      const res = await fetch(currentUrl, {
+        signal: signal ?? AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        redirect: 'manual',
+      })
+      const loc = res.headers.get('location')
+      if (loc && [301, 302, 303, 307, 308].includes(res.status) && hop < redirectsLeft) {
+        currentUrl = new URL(loc, currentUrl).toString()
+        continue
+      }
+      const contentLenHeader = res.headers.get('content-length')
+      const contentLen = contentLenHeader ? Number(contentLenHeader) : NaN
+      if (Number.isFinite(contentLen) && contentLen > MAX_DOWNLOAD_SAFETY_BYTES) {
+        throw new Error('下载文件体积超出 256MB 安全上限，已中止下载')
+      }
+      if (res.body) {
+        let totalBytes = 0
+        const limiter = new Transform({
+          transform (chunk: Buffer, _encoding, cb) {
+            totalBytes += chunk.length
+            if (totalBytes > MAX_DOWNLOAD_SAFETY_BYTES) {
+              cb(new Error('下载文件体积超出 256MB 安全上限，已中止下载'))
+              return
+            }
+            cb(null, chunk)
+          },
+        })
+        const ws = createWriteStream(destPath)
+        try {
+          await pipeline(
+            Readable.fromWeb(res.body as unknown as import('node:stream/web').ReadableStream),
+            limiter,
+            ws,
+          )
+        } catch (err) {
+          rmSync(destPath, { force: true })
+          throw err
+        }
+      } else {
+        const buf = Buffer.from(await res.arrayBuffer())
+        if (buf.length > MAX_DOWNLOAD_SAFETY_BYTES) {
+          throw new Error('下载文件体积超出 256MB 安全上限，已中止下载')
+        }
+        writeFileSync(destPath, buf)
+      }
+      return {
+        status: res.status,
+        contentType: (res.headers.get('content-type') ?? '').toLowerCase(),
+      }
+    }
+    throw new Error('Too many redirects')
+  }
+  const res = await fetchWithProxy(urlString, signal, redirectsLeft)
+  writeFileSync(destPath, res.body)
+  return { status: res.status, contentType: res.contentType }
+}
+
+export async function cloneGitSourceToTempDir (
+  parsed: ParsedGitSource,
+  options: { readonly execFileFn?: GitExecFileFn; readonly signal?: AbortSignal } = {},
+): Promise<{ readonly rootDir: string; readonly tmpDir: string }> {
+  const tmpDir = mkdtempSync(join(tmpdir(), 'yunwork-git-'))
+  const runExec: GitExecFileFn = options.execFileFn ?? ((file, args, opts) => execFileAsync(file, [...args], opts))
+  try {
+    const args = [
+      'clone',
+      '--depth',
+      '1',
+      ...(parsed.ref ? ['--branch', parsed.ref] : []),
+      '--',
+      parsed.cloneUrl,
+      tmpDir,
+    ]
+    await runExec('git', args, {
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+      timeout: 120_000,
+      signal: options.signal,
+    })
+    let rootDir = tmpDir
+    if (parsed.subpath) {
+      if (parsed.subpath.startsWith('/') || parsed.subpath.split('/').some(seg => seg === '..')) {
+        throw new Error('Git 子目录路径包含非法穿越字符')
+      }
+      rootDir = resolve(tmpDir, parsed.subpath)
+      if (!rootDir.startsWith(resolve(tmpDir))) {
+        throw new Error('Git 子目录路径超出仓库范围')
+      }
+      if (!existsSync(rootDir)) {
+        throw new Error(`Git 仓库中未找到子目录：${parsed.subpath}`)
+      }
+    }
+    rmSync(join(tmpDir, '.git'), { recursive: true, force: true })
+    return { rootDir, tmpDir }
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code
+    if (code === 'ENOENT' && parsed.host && GIT_HOSTS.has(parsed.host) && parsed.owner && parsed.repo) {
+      try {
+        const branch = parsed.ref || 'main'
+        const zipUrl = parsed.host === 'gitlab.com'
+          ? `https://gitlab.com/${parsed.owner}/${parsed.repo}/-/archive/${encodeURIComponent(branch)}/${parsed.repo}-${encodeURIComponent(branch)}.zip`
+          : `https://${parsed.host}/${parsed.owner}/${parsed.repo}/archive/refs/heads/${encodeURIComponent(branch)}.zip`
+        const zipPath = join(tmpDir, 'archive.zip')
+        const res = await fetchToTempFile(zipUrl, zipPath, options.signal)
+        if (res.status < 200 || res.status >= 300) {
+          throw new Error(`未检测到 git 命令，且归档下载失败：HTTP ${res.status}`)
+        }
+        const entries = extractZipEntries(readFileSync(zipPath))
+        rmSync(zipPath, { force: true })
+        const firstSegments = new Set(entries.map(e => e.name.split('/')[0]).filter(Boolean))
+        const stripPrefix = firstSegments.size === 1 && entries.every(e => e.name.includes('/'))
+          ? `${[...firstSegments][0]}/`
+          : ''
+        for (const entry of entries) {
+          const rel = (stripPrefix && entry.name.startsWith(stripPrefix) ? entry.name.slice(stripPrefix.length) : entry.name).replace(/\\/g, '/')
+          if (!rel || rel.startsWith('/') || rel.split('/').some(seg => seg === '..')) continue
+          const dest = resolve(tmpDir, rel)
+          if (!dest.startsWith(resolve(tmpDir))) continue
+          mkdirSync(dirname(dest), { recursive: true })
+          writeFileSync(dest, entry.data)
+        }
+        const rootDir = parsed.subpath ? resolve(tmpDir, parsed.subpath) : tmpDir
+        return { rootDir, tmpDir }
+      } catch (fallbackErr) {
+        rmSync(tmpDir, { recursive: true, force: true })
+        throw fallbackErr
+      }
+    }
+    rmSync(tmpDir, { recursive: true, force: true })
+    const detail = err instanceof Error ? err.message : String(err)
+    throw new Error(`Git 克隆失败：${detail}`)
+  }
+}
+
+export function resolveResourceAddress (item: YunworkResourceItem): string | undefined {
+  const rec = item as unknown as Record<string, unknown>
+  for (const key of ['address', 'downloadUrl', 'sourceUrl', 'repoUrl', 'gitUrl']) {
+    const val = rec[key]
+    if (typeof val === 'string' && val.trim()) return val.trim()
+  }
+  return undefined
+}
+
 interface ParsedGitRepoUrl {
   readonly apiBase: string
   readonly kind: 'tree' | 'blob'
@@ -496,7 +813,9 @@ async function downloadGitRepoFiles (
       }
       if (!data) continue
       totalBytes += data.length
-      if (totalBytes > MAX_ZIP_UNCOMPRESSED_BYTES) throw new Error('Repository directory exceeds size limit')
+      if (totalBytes > MAX_DOWNLOAD_SAFETY_BYTES) {
+        throw new Error('下载文件体积超出 256MB 安全上限，已中止下载')
+      }
       const fullPath = (entry.path ?? entry.name ?? '').replace(/\\/g, '/')
       let relPath = fullPath
       if (parsed.kind === 'tree' && fullPath.startsWith(`${parsed.subpath}/`)) {
@@ -510,6 +829,35 @@ async function downloadGitRepoFiles (
 
   await walk(parsed.subpath, 0)
   return files
+}
+
+const MAX_ZIP_UNCOMPRESSED_SAFETY_BYTES = 512 * 1024 * 1024
+const MAX_ZIP_RATIO_THRESHOLD_BYTES = 10 * 1024 * 1024
+const MAX_ZIP_COMPRESSION_RATIO = 100
+
+function isZipMagicFile (filePath: string): boolean {
+  const fd = openSync(filePath, 'r')
+  try {
+    const header = Buffer.alloc(2)
+    const bytesRead = readSync(fd, header, 0, 2, 0)
+    return bytesRead >= 2 && header[0] === 0x50 && header[1] === 0x4b
+  } finally {
+    closeSync(fd)
+  }
+}
+
+export function copyDirWithoutSymlinks (srcDir: string, destDir: string): void {
+  cpSync(srcDir, destDir, {
+    recursive: true,
+    filter: (src) => {
+      if (src.endsWith('/.git') || src.endsWith('\\.git')) return false
+      try {
+        return !lstatSync(src).isSymbolicLink()
+      } catch {
+        return false
+      }
+    },
+  })
 }
 
 function extractZipEntries (buf: Buffer): Array<{ name: string; data: Buffer }> {
@@ -534,13 +882,35 @@ function extractZipEntries (buf: Buffer): Array<{ name: string; data: Buffer }> 
     if (name.endsWith('/')) continue
     if (entries.length >= MAX_ZIP_ENTRIES) throw new Error('ZIP archive has too many entries')
     totalDeclaredUncompressed += declaredUncompressed
-    if (declaredUncompressed > MAX_ZIP_UNCOMPRESSED_BYTES || totalDeclaredUncompressed > MAX_ZIP_UNCOMPRESSED_BYTES) {
-      throw new Error('ZIP archive exceeds uncompressed size limit')
+    if (totalDeclaredUncompressed > MAX_ZIP_UNCOMPRESSED_SAFETY_BYTES) {
+      throw new Error('ZIP archive exceeds safety uncompressed size limit')
     }
-    const data = method === 0 ? rawData : method === 8 ? inflateRawSync(rawData) : null
+    if (declaredUncompressed > MAX_ZIP_RATIO_THRESHOLD_BYTES && compSize > 0 && declaredUncompressed / compSize > MAX_ZIP_COMPRESSION_RATIO) {
+      throw new Error('ZIP archive compression ratio exceeds safety limit')
+    }
+    let data: Buffer | null = null
+    if (method === 0) {
+      data = rawData
+    } else if (method === 8) {
+      const remaining = Math.max(0, MAX_ZIP_UNCOMPRESSED_SAFETY_BYTES - totalUncompressed)
+      try {
+        data = inflateRawSync(rawData, { maxOutputLength: remaining })
+      } catch (err) {
+        const code = (err as { code?: string })?.code
+        if (err instanceof RangeError || code === 'ERR_BUFFER_TOO_LARGE' || /maxOutputLength|buffer length|too large/i.test(String(err))) {
+          throw new Error('压缩包解压后体积超出安全上限，已中止安装')
+        }
+        throw err
+      }
+    }
     if (!data) throw new Error(`Unsupported ZIP compression method: ${method}`)
     totalUncompressed += data.length
-    if (totalUncompressed > MAX_ZIP_UNCOMPRESSED_BYTES) throw new Error('ZIP archive exceeds uncompressed size limit')
+    if (totalUncompressed > MAX_ZIP_UNCOMPRESSED_SAFETY_BYTES) {
+      throw new Error('ZIP archive exceeds safety uncompressed size limit')
+    }
+    if (data.length > MAX_ZIP_RATIO_THRESHOLD_BYTES && (compSize === 0 || data.length / compSize > MAX_ZIP_COMPRESSION_RATIO)) {
+      throw new Error('ZIP archive compression ratio exceeds safety limit')
+    }
     entries.push({ name, data })
   }
   return entries
@@ -851,14 +1221,16 @@ export class YunworkResourcesService {
   readonly sessions: ExpertSessionManager
   private runtimeSkillsProvider: (() => ReadonlyArray<{ readonly name: string; readonly description?: string }>) | undefined
   private readonly includeGlobalSkillRoots: boolean
+  private readonly gitExecFileFn: GitExecFileFn | undefined
 
   constructor (
     private readonly baseUrl: () => string | undefined,
     private readonly settings: SettingsMutator,
     private readonly profileDir: () => string | undefined,
-    options?: { readonly includeGlobalSkillRoots?: boolean },
+    options?: { readonly includeGlobalSkillRoots?: boolean; readonly gitExecFileFn?: GitExecFileFn },
   ) {
     this.includeGlobalSkillRoots = options?.includeGlobalSkillRoots ?? true
+    this.gitExecFileFn = options?.gitExecFileFn
     this.sessions = new ExpertSessionManager(profileDir, id => this.readExperts().find(e => e.id === id))
   }
 
@@ -1127,6 +1499,7 @@ export class YunworkResourcesService {
         if (!existsSync(skillsRoot)) continue
         try {
           for (const entry of readdirSync(skillsRoot, { withFileTypes: true })) {
+            if (entry.name.startsWith('.')) continue
             if (!entry.isDirectory() && !entry.isSymbolicLink()) continue
             const skillMd = join(skillsRoot, entry.name, 'SKILL.md')
             if (!existsSync(skillMd)) continue
@@ -1199,6 +1572,7 @@ export class YunworkResourcesService {
       if (!existsSync(skillsRoot)) continue
       try {
         for (const entry of readdirSync(skillsRoot, { withFileTypes: true })) {
+          if (entry.name.startsWith('.')) continue
           if (!entry.isDirectory() && !entry.isSymbolicLink()) continue
           const skillMd = join(skillsRoot, entry.name, 'SKILL.md')
           if (!existsSync(skillMd)) continue
@@ -1357,11 +1731,12 @@ export class YunworkResourcesService {
     if (!dir) throw new Error('Active profile directory is unavailable')
 
     if (item.kind === 'skill') {
-      if (!isValidHttpUrl(item.address)) {
+      const address = resolveResourceAddress(item)
+      if (!address) {
         throw new Error('该技能缺少有效的下载地址')
       }
       const skillRoot = resolve(dir, 'skills', safeId)
-      const gitParsed = parseGitRepoUrl(item.address)
+      const gitParsed = parseGitRepoUrl(address)
       if (gitParsed) {
         const files = await downloadGitRepoFiles(gitParsed, signal)
         if (files.length === 0) throw new Error('仓库目录中未找到技能文件')
@@ -1383,44 +1758,98 @@ export class YunworkResourcesService {
         this.recordInstalled(item.id)
         return { ok: true, action: 'installed', targetPath: skillRoot }
       }
-      const res = await fetchWithProxy(item.address, signal)
-      if (res.status < 200 || res.status >= 300) {
-        throw new Error(`下载技能失败：HTTP ${res.status}`)
-      }
-      if (res.body.length >= 2 && res.body[0] === 0x50 && res.body[1] === 0x4b) {
-        const entries = extractZipEntries(res.body)
-        const firstSegments = new Set(entries.map(e => e.name.split('/')[0]).filter(Boolean))
-        const stripPrefix = firstSegments.size === 1 && entries.every(e => e.name.includes('/'))
-          ? `${[...firstSegments][0]}/`
-          : ''
-        mkdirSync(skillRoot, { recursive: true })
-        let hasSkillMd = false
-        for (const entry of entries) {
-          const rel = (stripPrefix && entry.name.startsWith(stripPrefix) ? entry.name.slice(stripPrefix.length) : entry.name).replace(/\\/g, '/')
-          if (!rel || rel.startsWith('/') || rel.split('/').some(seg => seg === '..')) {
-            throw new Error('Unsafe path in skill archive')
+      const gitSource = parseGitSourceUrl(address)
+      if (gitSource) {
+        const { rootDir, tmpDir } = await cloneGitSourceToTempDir(gitSource, {
+          signal,
+          ...(this.gitExecFileFn ? { execFileFn: this.gitExecFileFn } : {}),
+        })
+        const skillsDir = dirname(skillRoot)
+        mkdirSync(skillsDir, { recursive: true })
+        const stagingDir = mkdtempSync(join(skillsDir, `.staging-${safeId}-`))
+        let backupDir: string | undefined
+        try {
+          copyDirWithoutSymlinks(rootDir, stagingDir)
+          if (!existsSync(join(stagingDir, 'SKILL.md'))) {
+            throw new Error('技能目录中未找到 SKILL.md')
           }
-          const dest = resolve(skillRoot, rel)
-          if (!dest.startsWith(skillRoot)) throw new Error('Zip Slip detected')
-          mkdirSync(dirname(dest), { recursive: true })
-          writeFileSync(dest, entry.data)
-          if (rel === 'SKILL.md') hasSkillMd = true
+          if (existsSync(skillRoot)) {
+            backupDir = `${skillRoot}.bak-${Date.now()}`
+            renameSync(skillRoot, backupDir)
+          }
+          renameSync(stagingDir, skillRoot)
+          this.saveSkillMeta(safeId, item)
+          this.recordInstalled(item.id)
+          if (backupDir && existsSync(backupDir)) {
+            rmSync(backupDir, { recursive: true, force: true })
+          }
+          return { ok: true, action: 'installed', targetPath: skillRoot }
+        } catch (err) {
+          if (backupDir && existsSync(backupDir)) {
+            try {
+              if (existsSync(skillRoot)) {
+                rmSync(skillRoot, { recursive: true, force: true })
+              }
+              renameSync(backupDir, skillRoot)
+            } catch {
+              // ignore restore failure
+            }
+          }
+          throw err
+        } finally {
+          if (existsSync(stagingDir)) {
+            rmSync(stagingDir, { recursive: true, force: true })
+          }
+          rmSync(tmpDir, { recursive: true, force: true })
         }
-        if (!hasSkillMd) throw new Error('技能压缩包中未找到 SKILL.md')
-        this.saveSkillMeta(safeId, item)
-        this.recordInstalled(item.id)
-        return { ok: true, action: 'installed', targetPath: skillRoot }
       }
-      const text = res.body.toString('utf8')
-      if (/^\s*<(?:!doctype|html)\b/i.test(text) || res.contentType.includes('text/html')) {
-        return { ok: true, action: 'open-external', url: item.address }
+      if (!isValidHttpUrl(address)) {
+        throw new Error('该技能缺少有效的下载地址')
       }
-      mkdirSync(skillRoot, { recursive: true })
-      const target = join(skillRoot, 'SKILL.md')
-      writeFileSync(target, text, 'utf8')
+      const zipTmpDir = mkdtempSync(join(tmpdir(), 'yunwork-dl-'))
+      try {
+        const dlPath = join(zipTmpDir, 'package.bin')
+        const res = await fetchToTempFile(address, dlPath, signal)
+        if (res.status < 200 || res.status >= 300) {
+          throw new Error(`下载技能失败：HTTP ${res.status}`)
+        }
+        if (isZipMagicFile(dlPath)) {
+          const entries = extractZipEntries(readFileSync(dlPath))
+          const firstSegments = new Set(entries.map(e => e.name.split('/')[0]).filter(Boolean))
+          const stripPrefix = firstSegments.size === 1 && entries.every(e => e.name.includes('/'))
+            ? `${[...firstSegments][0]}/`
+            : ''
+          mkdirSync(skillRoot, { recursive: true })
+          let hasSkillMd = false
+          for (const entry of entries) {
+            const rel = (stripPrefix && entry.name.startsWith(stripPrefix) ? entry.name.slice(stripPrefix.length) : entry.name).replace(/\\/g, '/')
+            if (!rel || rel.startsWith('/') || rel.split('/').some(seg => seg === '..')) {
+              throw new Error('Unsafe path in skill archive')
+            }
+            const dest = resolve(skillRoot, rel)
+            if (!dest.startsWith(skillRoot)) throw new Error('Zip Slip detected')
+            mkdirSync(dirname(dest), { recursive: true })
+            writeFileSync(dest, entry.data)
+            if (rel === 'SKILL.md') hasSkillMd = true
+          }
+          if (!hasSkillMd) throw new Error('技能压缩包中未找到 SKILL.md')
+          this.saveSkillMeta(safeId, item)
+          this.recordInstalled(item.id)
+          return { ok: true, action: 'installed', targetPath: skillRoot }
+        }
+        const text = readFileSync(dlPath, 'utf8')
+        if (/^\s*<(?:!doctype|html)\b/i.test(text) || res.contentType.includes('text/html')) {
+          return { ok: true, action: 'open-external', url: address }
+        }
+        mkdirSync(skillRoot, { recursive: true })
+        const target = join(skillRoot, 'SKILL.md')
+        writeFileSync(target, text, 'utf8')
+      } finally {
+        rmSync(zipTmpDir, { recursive: true, force: true })
+      }
       this.saveSkillMeta(safeId, item)
       this.recordInstalled(item.id)
-      return { ok: true, action: 'installed', targetPath: target }
+      return { ok: true, action: 'installed', targetPath: join(skillRoot, 'SKILL.md') }
     }
 
     const resolved = await this.resolveExpertPrompt(item, signal)

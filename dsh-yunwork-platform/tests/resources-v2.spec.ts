@@ -1,6 +1,13 @@
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { sameResource } from '../src/shared.js'
-import { resolveRecommended, YunworkResourcesService } from '../src/host/resources.js'
+import {
+  cloneGitSourceToTempDir,
+  parseGitSourceUrl,
+  resolveRecommended,
+  YunworkResourcesService,
+} from '../src/host/resources.js'
 
 describe('sameResource & resolveRecommended', () => {
   it('normalizes gitcode:skill:, connector:, dsh-, and -cli variants', () => {
@@ -78,5 +85,74 @@ describe('YunworkResourceManager Batch 2 pipeline', () => {
 
     const cloudOnly = await manager.listResources({ kind: 'connector', installed: false, limit: 100, offset: 0 })
     expect(cloudOnly.items.map((i) => i.id)).toEqual(['stdio-only'])
+  })
+})
+
+describe('Git source URL parsing & shallow clone', () => {
+  it('parses .git, #branch, git@host:org/repo.git, and /tree/branch/subpath', () => {
+    expect(parseGitSourceUrl('https://example.com/org/repo.git#v1.2')).toEqual({
+      cloneUrl: 'https://example.com/org/repo.git',
+      ref: 'v1.2',
+      host: 'example.com',
+      owner: 'org',
+      repo: 'repo',
+    })
+    expect(parseGitSourceUrl('git@github.com:org/repo.git')).toEqual({
+      cloneUrl: 'git@github.com:org/repo.git',
+      host: 'github.com',
+      owner: 'org',
+      repo: 'repo',
+    })
+    expect(parseGitSourceUrl('https://github.com/org/repo/tree/main/skills/foo')).toEqual({
+      cloneUrl: 'https://github.com/org/repo.git',
+      ref: 'main',
+      subpath: 'skills/foo',
+      host: 'github.com',
+      owner: 'org',
+      repo: 'repo',
+    })
+  })
+
+  it('excludes direct archive/doc links and rejects malicious flags or traversal', () => {
+    expect(parseGitSourceUrl('https://github.com/org/repo/archive/main.zip')).toBeUndefined()
+    expect(parseGitSourceUrl('https://example.com/skill.tgz')).toBeUndefined()
+    expect(parseGitSourceUrl('https://example.com/SKILL.md')).toBeUndefined()
+    expect(parseGitSourceUrl('--upload-pack=evil')).toBeUndefined()
+    expect(parseGitSourceUrl('-u=evil')).toBeUndefined()
+    expect(parseGitSourceUrl('https://github.com/org/repo/tree/main/../../etc')).toBeUndefined()
+  })
+
+  it('clones shallowly, extracts subpath, strips .git, and cleans up on failure', async () => {
+    const execMock = vi.fn(async (_file: string, args: readonly string[]) => {
+      const targetDir = args[args.length - 1]!
+      mkdirSync(join(targetDir, '.git'), { recursive: true })
+      mkdirSync(join(targetDir, 'skills', 'demo'), { recursive: true })
+      writeFileSync(join(targetDir, 'skills', 'demo', 'SKILL.md'), '# Demo')
+      return { stdout: '', stderr: '' }
+    })
+
+    const res = await cloneGitSourceToTempDir(
+      { cloneUrl: 'https://github.com/org/repo.git', ref: 'main', subpath: 'skills/demo' },
+      { execFileFn: execMock },
+    )
+    expect(execMock).toHaveBeenCalledWith(
+      'git',
+      ['clone', '--depth', '1', '--branch', 'main', '--', 'https://github.com/org/repo.git', res.tmpDir],
+      expect.objectContaining({ env: expect.objectContaining({ GIT_TERMINAL_PROMPT: '0' }) }),
+    )
+    expect(existsSync(join(res.tmpDir, '.git'))).toBe(false)
+    expect(existsSync(join(res.rootDir, 'SKILL.md'))).toBe(true)
+    rmSync(res.tmpDir, { recursive: true, force: true })
+
+    await expect(
+      cloneGitSourceToTempDir(
+        { cloneUrl: 'https://github.com/org/repo.git' },
+        {
+          execFileFn: async () => {
+            throw new Error('Authentication failed')
+          },
+        },
+      ),
+    ).rejects.toThrow(/Git 克隆失败/)
   })
 })

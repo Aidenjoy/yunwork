@@ -368,7 +368,7 @@ export function filterBoardItems(
 
   return items.filter((item) => {
     if (filter.attentionOnly && !item.attention) return false
-    if (filter.status !== 'all' && item.lane !== filter.status && item.status !== filter.status) {
+    if (filter.status !== 'all' && item.lane !== filter.status) {
       return false
     }
     if (filter.source !== 'all') {

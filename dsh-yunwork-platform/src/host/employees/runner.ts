@@ -574,9 +574,15 @@ export class DigitalEmployeeRuntime {
     }
     const findProvider = (modelId: string): string | undefined =>
       snapshot?.items.find((m) => m.id === modelId)?.provider?.trim() || undefined
+    if (this.resolveAvailableModels && snapshot && snapshot.items.length === 0) {
+      throw new Error('当前没有可用的模型，请先在「设置 → 模型」中配置可用模型后再试')
+    }
+    const hasSnapshotItems = Boolean(snapshot && snapshot.items.length > 0)
+    const isAvailableModel = (modelId: string): boolean =>
+      !hasSnapshotItems || Boolean(snapshot?.items.some((m) => m.id === modelId))
 
     const explicitModel = input.model?.trim() || input.modelId?.trim()
-    if (explicitModel) {
+    if (explicitModel && isAvailableModel(explicitModel)) {
       return {
         model: explicitModel,
         provider: input.provider?.trim() || findProvider(explicitModel) || 'yunwork',
@@ -584,7 +590,7 @@ export class DigitalEmployeeRuntime {
     }
 
     const empModel = employee.defaultModel?.trim()
-    if (empModel) {
+    if (empModel && isAvailableModel(empModel)) {
       return {
         model: empModel,
         provider: findProvider(empModel) || 'yunwork',
@@ -592,7 +598,7 @@ export class DigitalEmployeeRuntime {
     }
 
     const hostDefault = snapshot?.defaultModelId?.trim()
-    if (hostDefault) {
+    if (hostDefault && isAvailableModel(hostDefault)) {
       return {
         model: hostDefault,
         provider: findProvider(hostDefault) || snapshot?.items[0]?.provider?.trim() || 'yunwork',
@@ -605,10 +611,6 @@ export class DigitalEmployeeRuntime {
         model: firstAvailable.id.trim(),
         provider: firstAvailable.provider?.trim() || 'yunwork',
       }
-    }
-
-    if (this.resolveAvailableModels && snapshot && snapshot.items.length === 0) {
-      throw new Error('当前没有可用的模型，请先在「设置 → 模型」中配置可用模型后再试')
     }
 
     return undefined
@@ -628,6 +630,16 @@ export class DigitalEmployeeRuntime {
     }
 
     const existingTask = input.reuseTaskId ? await this.taskStore.get(input.reuseTaskId) : undefined
+    if (
+      input.retry === true &&
+      existingTask &&
+      existingTask.employeeId === employee.id &&
+      (existingTask.status === 'running' ||
+        existingTask.status === 'queued' ||
+        existingTask.status === 'waiting_approval')
+    ) {
+      throw new Error('当前任务正在执行或等待审批中，无法重试')
+    }
     const task = existingTask && existingTask.employeeId === employee.id
       ? (await this.taskStore.update(existingTask.id, (cur) => {
           const prevMessages =
@@ -679,6 +691,8 @@ export class DigitalEmployeeRuntime {
               status: 'queued',
               attempt: nextAttempt,
               messages: cleanedMessages,
+              output: undefined,
+              summary: undefined,
               error: undefined,
               failureReason: undefined,
               cancelReason: undefined,
@@ -849,7 +863,7 @@ export class DigitalEmployeeRuntime {
       }
       const rawMessage = error instanceof Error ? error.message : String(error)
       const message = /select an available model/i.test(rawMessage)
-        ? '当前没有可用的模型，请先在「设置 → 模型」中配置可用模型后再试'
+        ? '所选模型当前不可用，请切换其他可用模型后重试'
         : rawMessage
       const failed = await this.taskStore.update(task.id, (cur) => ({
         ...cur,

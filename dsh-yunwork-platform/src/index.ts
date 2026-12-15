@@ -260,20 +260,21 @@ function installYunworkAccount (ctx: Context, config: Config, settings: YunworkS
         ? join(profileDir, 'employees-workspace')
         : join(homedir(), '.dsh-yunwork', 'employees-workspace')
     }
+    const resolveHostAvailableModels = async () => {
+      const view = await current.models.view()
+      const items = view.models.map((m) => ({
+        id: m.id,
+        label: m.id,
+        provider: PI_AI_ENTRY,
+      }))
+      const defaultModelId =
+        items.find((m) => !/(embedding|tts|whisper|image|rerank)/i.test(m.id))?.id ?? items[0]?.id
+      return { items, ...(defaultModelId ? { defaultModelId } : {}) }
+    }
     const employeeRuntime = new DigitalEmployeeRuntime({
       profileDir: resolveActiveProfileDir,
       resolveSkillById: (id) => resources.resolveLocalSkill(id),
-      resolveAvailableModels: async () => {
-        const view = await current.models.view()
-        const items = view.models.map((m) => ({
-          id: m.id,
-          provider: PI_AI_ENTRY,
-        }))
-        const defaultModelId =
-          items.find((m) => !/(embedding|tts|whisper|image|rerank)/i.test(m.id))?.id ??
-          items[0]?.id
-        return { items, ...(defaultModelId ? { defaultModelId } : {}) }
-      },
+      resolveAvailableModels: resolveHostAvailableModels,
     })
     const teamRegistry = new DigitalEmployeeTeamRegistry({
       profileDir: resolveActiveProfileDir,
@@ -755,18 +756,7 @@ function installYunworkAccount (ctx: Context, config: Config, settings: YunworkS
             : undefined
         return { items, ...(pendingQuestion ? { pendingQuestion } : {}) }
       }],
-      [YUNWORK_ROUTES.employeeModels, 'GET', async () => {
-        const view = await current.models.view()
-        const items = view.models.map((m) => ({
-          id: m.id,
-          label: m.id,
-          provider: PI_AI_ENTRY,
-        }))
-        const chatDefault =
-          items.find((m) => !/(embedding|tts|whisper|image|rerank)/i.test(m.id))?.id ??
-          items[0]?.id
-        return { items, ...(chatDefault ? { defaultModelId: chatDefault } : {}) }
-      }],
+      [YUNWORK_ROUTES.employeeModels, 'GET', async () => resolveHostAvailableModels()],
       [YUNWORK_ROUTES.employeeAnswerQuestion, 'POST', async (body) => {
         const taskId = String(body.taskId ?? '').trim()
         if (!taskId) throw new Error('missing taskId')

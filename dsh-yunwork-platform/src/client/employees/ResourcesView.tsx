@@ -299,7 +299,9 @@ export function ResourcesView({
 
   const visibleSkills = skillsInCategory.slice(0, skillLimit)
   const skillTotalForBoard =
-    categoryFilter === 'all' ? Math.max(skillTotal, skillsInCategory.length) : skillsInCategory.length
+    categoryFilter === 'all' && installedFilter === 'all'
+      ? Math.max(skillTotal, skillsInCategory.length)
+      : skillsInCategory.length
 
   const loadMoreSkills = async () => {
     if (skillLimit < skillsInCategory.length) {

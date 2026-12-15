@@ -107,12 +107,14 @@ export function SelectMenu({
     const trigger = triggerRef.current
     if (!trigger) return
     const rect = trigger.getBoundingClientRect()
+    const width = Math.max(rect.width, MENU_MIN_WIDTH)
+    const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8))
     const spaceBelow = window.innerHeight - rect.bottom
     const openUpward = spaceBelow < MENU_FLIP_THRESHOLD && rect.top > spaceBelow
     setBox(
       openUpward
-        ? { left: rect.left, width: Math.max(rect.width, MENU_MIN_WIDTH), bottom: window.innerHeight - rect.top + 6 }
-        : { left: rect.left, width: Math.max(rect.width, MENU_MIN_WIDTH), top: rect.bottom + 6 },
+        ? { left, width, bottom: window.innerHeight - rect.top + 6 }
+        : { left, width, top: rect.bottom + 6 },
     )
     setActiveIndex(selectedIndex >= 0 ? selectedIndex : 0)
     setOpen(true)
