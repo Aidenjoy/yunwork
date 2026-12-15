@@ -242,7 +242,11 @@ export function EmployeeDirectoryView({
       const res = await fetchEmployeeModels()
       const items = res.items ?? []
       setModels(items)
-      setSelectedModel((prev) => prev || res.defaultModelId || items[0]?.id || '')
+      setSelectedModel((prev) => {
+        if (prev && items.some((m) => m.id === prev)) return prev
+        if (res.defaultModelId && items.some((m) => m.id === res.defaultModelId)) return res.defaultModelId
+        return items[0]?.id || ''
+      })
       setModelStatus('ready')
     } catch (err) {
       setModels([])
@@ -317,12 +321,16 @@ export function EmployeeDirectoryView({
     return () => window.clearInterval(timer)
   }, [activeTask?.id, activeTask?.status, loadMessages])
 
+  const effectiveModel = useMemo(
+    () => models.find((m) => m.id === selectedModel) ?? models[0],
+    [models, selectedModel],
+  )
+
   const handleSendChat = useCallback(async () => {
     if (!selected || !composerText.trim() || sending) return
     const text = composerText.trim()
     setSending(true)
     try {
-      const modelObj = models.find((m) => m.id === selectedModel)
       const res = await triggerTask({
         employeeId: selected.id,
         prompt: text,
@@ -331,7 +339,7 @@ export function EmployeeDirectoryView({
         ...(cwdPath.trim() ? { cwd: cwdPath.trim() } : {}),
         // The model rides with each send rather than being stored on the employee:
         // switching it changes the next task, not the session's history.
-        ...(modelObj ? { model: modelObj.id, provider: modelObj.provider } : {}),
+        ...(effectiveModel ? { model: effectiveModel.id, provider: effectiveModel.provider } : {}),
       })
       setComposerText('')
       setActiveTaskId(res.task.id)
@@ -347,12 +355,48 @@ export function EmployeeDirectoryView({
     selected,
     composerText,
     sending,
-    models,
-    selectedModel,
+    effectiveModel,
+    activeTask?.id,
     activeTask?.sessionId,
     cwdPath,
     onSelectTask,
     onRefreshAll,
+    onToast,
+  ])
+
+  const handleRetryActiveTask = useCallback(async () => {
+    if (!selected || !activeTask || sending || generating) return
+    setSending(true)
+    try {
+      const res = await triggerTask({
+        employeeId: selected.id,
+        prompt: activeTask.prompt,
+        reuseTaskId: activeTask.id,
+        ...(activeTask.sessionId ? { reuseSessionId: activeTask.sessionId } : {}),
+        retry: true,
+        ...(cwdPath.trim() ? { cwd: cwdPath.trim() } : {}),
+        ...(effectiveModel ? { model: effectiveModel.id, provider: effectiveModel.provider } : {}),
+      })
+      setActiveTaskId(res.task.id)
+      onSelectTask?.(res.task.id)
+      await onRefreshAll()
+      void loadMessages(true)
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '重试失败', 'error')
+    } finally {
+      setSending(false)
+      composerRef.current?.focus()
+    }
+  }, [
+    selected,
+    activeTask,
+    sending,
+    generating,
+    cwdPath,
+    effectiveModel,
+    onSelectTask,
+    onRefreshAll,
+    loadMessages,
     onToast,
   ])
 
@@ -1012,7 +1056,12 @@ export function EmployeeDirectoryView({
               </button>
             )}
             {activeTask && (activeTask.status === 'failed' || activeTask.status === 'cancelled') && (
-              <button type="button" className="emp-btn emp-btn-sm" onClick={() => void onRetryTask(activeTask.id)}>
+              <button
+                type="button"
+                className="emp-btn emp-btn-sm"
+                disabled={sending || generating}
+                onClick={() => void handleRetryActiveTask()}
+              >
                 重试
               </button>
             )}
@@ -1074,12 +1123,13 @@ export function EmployeeDirectoryView({
                       >
                         {copiedKey === `msg-${msg.id}` ? '已复制' : '复制'}
                       </button>
-                      {msg.role === 'assistant' && (
+                      {!generating && msg.role === 'assistant' && (
                         <button
                           type="button"
                           className="emp-msg-action"
-                          title="用同一个任务重新派发"
-                          onClick={() => void onRetryTask(activeTask.id)}
+                          title="在当前任务原地重试"
+                          disabled={sending}
+                          onClick={() => void handleRetryActiveTask()}
                         >
                           重试
                         </button>
@@ -1355,7 +1405,7 @@ export function EmployeeDirectoryView({
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <ModelPicker
                 models={models}
-                value={selectedModel}
+                value={effectiveModel?.id ?? selectedModel}
                 status={modelStatus}
                 errorMessage={modelError}
                 disabled={generating}

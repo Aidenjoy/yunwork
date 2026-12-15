@@ -114,10 +114,16 @@ export interface TriggerEmployeeTaskInput {
   readonly teamStepId?: string
   readonly reuseSessionId?: string
   readonly reuseTaskId?: string
+  readonly retry?: boolean
   readonly modelId?: string
   readonly cwd?: string
   readonly model?: string
   readonly provider?: string
+}
+
+export interface AvailableModelsSnapshot {
+  readonly items: readonly { readonly id: string; readonly provider: string }[]
+  readonly defaultModelId?: string
 }
 
 interface ActiveRunEntry {
@@ -261,6 +267,9 @@ export class DigitalEmployeeRuntime {
   private readonly approvalTimeoutMs: number
   private readonly taskTimeoutMs: number
   private readonly resolveSkillById?: (skillId: string) => SkillDefinitionLike | undefined
+  private readonly resolveAvailableModels?: () =>
+    | Promise<AvailableModelsSnapshot>
+    | AvailableModelsSnapshot
   private readonly activeRunsBySession = new Map<string, ActiveRunEntry>()
   /** Child session id → parent session id, so a subagent inherits its parent run's guard. */
   private readonly parentSessionByChild = new Map<string, string>()
@@ -284,6 +293,9 @@ export class DigitalEmployeeRuntime {
       readonly approvalTimeoutMs?: number
       readonly taskTimeoutMs?: number
       readonly resolveSkillById?: (skillId: string) => SkillDefinitionLike | undefined
+      readonly resolveAvailableModels?: () =>
+        | Promise<AvailableModelsSnapshot>
+        | AvailableModelsSnapshot
     } = {},
   ) {
     this.profileDir = options.profileDir
@@ -291,6 +303,7 @@ export class DigitalEmployeeRuntime {
     this.approvalTimeoutMs = Math.max(10, options.approvalTimeoutMs ?? 30 * 60 * 1000)
     this.taskTimeoutMs = Math.max(10, options.taskTimeoutMs ?? 15 * 60 * 1000)
     this.resolveSkillById = options.resolveSkillById
+    this.resolveAvailableModels = options.resolveAvailableModels
     this.registry = new DigitalEmployeeRegistry({
       profileDir: options.profileDir,
       now: this.now,
@@ -547,6 +560,60 @@ export class DigitalEmployeeRuntime {
     this.activeRunsBySession.clear()
   }
 
+  private async resolveModelSelection(
+    input: TriggerEmployeeTaskInput,
+    employee: DigitalEmployeeProfile,
+  ): Promise<{ readonly model: string; readonly provider: string } | undefined> {
+    let snapshot: AvailableModelsSnapshot | undefined
+    if (this.resolveAvailableModels) {
+      try {
+        snapshot = await this.resolveAvailableModels()
+      } catch {
+        snapshot = undefined
+      }
+    }
+    const findProvider = (modelId: string): string | undefined =>
+      snapshot?.items.find((m) => m.id === modelId)?.provider?.trim() || undefined
+
+    const explicitModel = input.model?.trim() || input.modelId?.trim()
+    if (explicitModel) {
+      return {
+        model: explicitModel,
+        provider: input.provider?.trim() || findProvider(explicitModel) || 'yunwork',
+      }
+    }
+
+    const empModel = employee.defaultModel?.trim()
+    if (empModel) {
+      return {
+        model: empModel,
+        provider: findProvider(empModel) || 'yunwork',
+      }
+    }
+
+    const hostDefault = snapshot?.defaultModelId?.trim()
+    if (hostDefault) {
+      return {
+        model: hostDefault,
+        provider: findProvider(hostDefault) || snapshot?.items[0]?.provider?.trim() || 'yunwork',
+      }
+    }
+
+    const firstAvailable = snapshot?.items[0]
+    if (firstAvailable?.id?.trim()) {
+      return {
+        model: firstAvailable.id.trim(),
+        provider: firstAvailable.provider?.trim() || 'yunwork',
+      }
+    }
+
+    if (this.resolveAvailableModels && snapshot && snapshot.items.length === 0) {
+      throw new Error('当前没有可用的模型，请先在「设置 → 模型」中配置可用模型后再试')
+    }
+
+    return undefined
+  }
+
   async triggerTask(input: TriggerEmployeeTaskInput): Promise<DigitalEmployeeTaskRun> {
     const employee = await this.registry.get(input.employeeId)
     if (!employee) {
@@ -586,6 +653,39 @@ export class DigitalEmployeeRuntime {
                     : []),
                 ]
           const nextAttempt = cur.attempt + 1
+          if (input.retry === true) {
+            const cleanedMessages = prevMessages.slice()
+            const last = cleanedMessages[cleanedMessages.length - 1]
+            if (
+              last?.role === 'assistant' &&
+              (last.status === 'failed' ||
+                last.status === 'cancelled' ||
+                Boolean(last.error) ||
+                cur.status === 'failed' ||
+                cur.status === 'cancelled')
+            ) {
+              cleanedMessages.pop()
+            }
+            if (cleanedMessages.length === 0) {
+              cleanedMessages.push({
+                id: `${cur.id}-u1`,
+                role: 'user' as const,
+                text: cur.prompt,
+                createdAt: cur.createdAt,
+              })
+            }
+            return {
+              ...cur,
+              status: 'queued',
+              attempt: nextAttempt,
+              messages: cleanedMessages,
+              error: undefined,
+              failureReason: undefined,
+              cancelReason: undefined,
+              finishedAt: undefined,
+              pendingApproval: undefined,
+            }
+          }
           return {
             ...cur,
             prompt: input.prompt,
@@ -639,6 +739,7 @@ export class DigitalEmployeeRuntime {
       const requestedReuse = input.reuseSessionId?.trim()
       // A task-level cwd wins over the employee's stored one, so one employee can work in several folders.
       const effectiveCwd = input.cwd?.trim() || employee.cwd?.trim() || os.homedir()
+      const resolvedModel = await this.resolveModelSelection(input, employee)
 
       if (requestedReuse && !this.activeRunsBySession.has(requestedReuse)) {
         const entry: ActiveRunEntry = {
@@ -655,11 +756,11 @@ export class DigitalEmployeeRuntime {
           this.injectIntoAgent(existingAgent, entry)
         }
         try {
-          if (input.model && this.sessionController.selectModel) {
+          if (resolvedModel && this.sessionController.selectModel) {
             await this.sessionController.selectModel({
-              sessionId: input.reuseSessionId!,
-              provider: input.provider || 'yunwork',
-              model: input.model,
+              sessionId: requestedReuse,
+              provider: resolvedModel.provider,
+              model: resolvedModel.model,
             })
           }
           await this.sessionController.prompt(
@@ -721,11 +822,11 @@ export class DigitalEmployeeRuntime {
       }))
 
       this.startTaskWatchdog(task.id, sessionId)
-      if (input.model && this.sessionController.selectModel) {
+      if (resolvedModel && this.sessionController.selectModel) {
         await this.sessionController.selectModel({
           sessionId,
-          provider: input.provider || 'yunwork',
-          model: input.model,
+          provider: resolvedModel.provider,
+          model: resolvedModel.model,
         })
       }
       await this.sessionController.prompt(
@@ -746,7 +847,10 @@ export class DigitalEmployeeRuntime {
       if (sessionId) {
         this.activeRunsBySession.delete(sessionId)
       }
-      const message = error instanceof Error ? error.message : String(error)
+      const rawMessage = error instanceof Error ? error.message : String(error)
+      const message = /select an available model/i.test(rawMessage)
+        ? '当前没有可用的模型，请先在「设置 → 模型」中配置可用模型后再试'
+        : rawMessage
       const failed = await this.taskStore.update(task.id, (cur) => ({
         ...cur,
         status: 'failed',

@@ -275,9 +275,9 @@ export function ModelPicker({
                       key={model.id}
                       type="button"
                       role="option"
-                      aria-selected={model.id === value}
+                      aria-selected={model.id === selected?.id}
                       className={`emp-model-item ${isActive ? 'is-active' : ''} ${
-                        model.id === value ? 'is-picked' : ''
+                        model.id === selected?.id ? 'is-picked' : ''
                       }`}
                       onMouseEnter={() => setActiveIndex(flatCursor)}
                       onClick={() => pick(model)}

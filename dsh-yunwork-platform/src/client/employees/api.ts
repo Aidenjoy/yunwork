@@ -180,6 +180,7 @@ export async function triggerTask(payload: {
   readonly cwd?: string
   readonly reuseSessionId?: string
   readonly reuseTaskId?: string
+  readonly retry?: boolean
   readonly model?: string
   readonly provider?: string
 }): Promise<{ readonly task: DigitalEmployeeTaskRun }> {

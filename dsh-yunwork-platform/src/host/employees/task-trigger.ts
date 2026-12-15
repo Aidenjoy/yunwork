@@ -32,6 +32,7 @@ export async function handleTaskTriggerRequest(
     typeof body.reuseSessionId === 'string' ? body.reuseSessionId.trim() || undefined : undefined
   const reuseTaskId =
     typeof body.reuseTaskId === 'string' ? body.reuseTaskId.trim() || undefined : undefined
+  const retry = body.retry === true
   const model =
     (typeof body.model === 'string' ? body.model.trim() : '') ||
     (typeof body.modelId === 'string' ? body.modelId.trim() : '') ||
@@ -46,6 +47,7 @@ export async function handleTaskTriggerRequest(
     prompt,
     ...(reuseSessionId ? { reuseSessionId } : {}),
     ...(reuseTaskId ? { reuseTaskId } : {}),
+    ...(retry ? { retry: true } : {}),
     ...(model ? { model } : {}),
     ...(provider ? { provider } : {}),
     ...(cwd ? { cwd } : {}),

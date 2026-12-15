@@ -123,3 +123,157 @@ describe('task-level cwd', () => {
     runtime.dispose()
   })
 })
+
+describe('model fallback and in-place retry', () => {
+  it('auto-fills provider for bare model name and falls back to default available model when model is omitted', async () => {
+    const selected: SelectedModel[] = []
+    let sid = 0
+    const runtime = new DigitalEmployeeRuntime({
+      profileDir: makeTempDir(),
+      resolveAvailableModels: () => ({
+        items: [
+          { id: 'deepseek-v4.1-flash', provider: 'llm-pi-ai' },
+          { id: 'deepseek-r1', provider: 'llm-pi-ai' },
+        ],
+        defaultModelId: 'deepseek-v4.1-flash',
+      }),
+    })
+    runtime.setSessionController({
+      create: async () => ({ sessionId: `sess-${++sid}` }),
+      selectModel: async (req) => {
+        selected.push({ sessionId: req.sessionId, provider: req.provider, model: req.model })
+        return undefined
+      },
+      prompt: async () => ({ accepted: true }),
+    })
+    const { employee } = await runtime.registry.save({ name: '值班员', roleTitle: '值班' })
+
+    // 1. Bare model name without provider -> auto-fills provider from available models
+    await handleTaskTriggerRequest({ employeeId: employee.id, prompt: '任务1', model: 'deepseek-r1' }, runtime)
+    // 2. No model passed -> falls back to host defaultModelId
+    await handleTaskTriggerRequest({ employeeId: employee.id, prompt: '任务2' }, runtime)
+
+    expect(selected).toEqual([
+      { sessionId: 'sess-1', provider: 'llm-pi-ai', model: 'deepseek-r1' },
+      { sessionId: 'sess-2', provider: 'llm-pi-ai', model: 'deepseek-v4.1-flash' },
+    ])
+    runtime.dispose()
+  })
+
+  it('returns clear Chinese error when no available models exist', async () => {
+    const runtime = new DigitalEmployeeRuntime({
+      profileDir: makeTempDir(),
+      resolveAvailableModels: () => ({ items: [] }),
+    })
+    runtime.setSessionController({
+      create: async () => ({ sessionId: 'sess-1' }),
+      selectModel: async () => undefined,
+      prompt: async () => ({ accepted: true }),
+    })
+    const { employee } = await runtime.registry.save({ name: '值班员', roleTitle: '值班' })
+
+    const { task } = await handleTaskTriggerRequest({ employeeId: employee.id, prompt: '巡检' }, runtime)
+    expect(task.status).toBe('failed')
+    expect(task.error).toContain('当前没有可用的模型')
+    runtime.dispose()
+  })
+
+  it('retries failed task in place without creating duplicate task or duplicate user message', async () => {
+    const runtime = new DigitalEmployeeRuntime({ profileDir: makeTempDir() })
+    let sid = 0
+    runtime.setSessionController({
+      create: async () => ({ sessionId: `sess-${++sid}` }),
+      selectModel: async () => undefined,
+      prompt: async () => ({ accepted: true }),
+    })
+    const { employee } = await runtime.registry.save({ name: '值班员', roleTitle: '值班' })
+
+    const { task: initial } = await handleTaskTriggerRequest({ employeeId: employee.id, prompt: '巡检' }, runtime)
+    await runtime.taskStore.update(initial.id, (cur) => ({
+      ...cur,
+      status: 'failed',
+      error: 'Select an available model before sending a message.',
+      finishedAt: '2026-12-14T00:00:00.000Z',
+      messages: [
+        { id: `${cur.id}-u1`, role: 'user', text: '巡检', createdAt: cur.createdAt },
+        {
+          id: `${cur.id}-a1`,
+          role: 'assistant',
+          text: 'Select an available model before sending a message.',
+          createdAt: '2026-12-14T00:00:00.000Z',
+          status: 'failed',
+          error: 'Select an available model before sending a message.',
+        },
+      ],
+    }))
+
+    const { task: retried } = await handleTaskTriggerRequest(
+      {
+        employeeId: employee.id,
+        prompt: '巡检',
+        reuseTaskId: initial.id,
+        reuseSessionId: initial.sessionId,
+        retry: true,
+      },
+      runtime,
+    )
+
+    const allTasks = await runtime.taskStore.list({ employeeId: employee.id })
+    expect(allTasks).toHaveLength(1)
+    expect(retried.id).toBe(initial.id)
+    expect(retried.status).toBe('running')
+    expect(retried.error).toBeUndefined()
+    expect(retried.finishedAt).toBeUndefined()
+    expect(retried.messages).toHaveLength(1)
+    expect(retried.messages?.[0]?.role).toBe('user')
+    expect(retried.messages?.[0]?.text).toBe('巡检')
+    runtime.dispose()
+  })
+
+  it('creates a new session on the same task.id when reuseSessionId is expired during retry', async () => {
+    const runtime = new DigitalEmployeeRuntime({ profileDir: makeTempDir() })
+    let sid = 0
+    runtime.setSessionController({
+      create: async () => ({ sessionId: `sess-${++sid}` }),
+      selectModel: async () => undefined,
+      prompt: async (req) => {
+        if (req.sessionId === 'sess-expired') {
+          throw new Error('session expired')
+        }
+        return { accepted: true }
+      },
+    })
+    const { employee } = await runtime.registry.save({ name: '值班员', roleTitle: '值班' })
+
+    const created = await runtime.taskStore.create({
+      employeeId: employee.id,
+      employeeName: employee.name,
+      triggerType: 'manual',
+      prompt: '巡检',
+    })
+    await runtime.taskStore.update(created.id, (cur) => ({
+      ...cur,
+      status: 'failed',
+      sessionId: 'sess-expired',
+      error: 'session expired',
+    }))
+
+    const { task: retried } = await handleTaskTriggerRequest(
+      {
+        employeeId: employee.id,
+        prompt: '巡检',
+        reuseTaskId: created.id,
+        reuseSessionId: 'sess-expired',
+        retry: true,
+      },
+      runtime,
+    )
+
+    const allTasks = await runtime.taskStore.list({ employeeId: employee.id })
+    expect(allTasks).toHaveLength(1)
+    expect(retried.id).toBe(created.id)
+    expect(retried.sessionId).toBe('sess-1')
+    expect(retried.status).toBe('running')
+    runtime.dispose()
+  })
+})

@@ -263,6 +263,17 @@ function installYunworkAccount (ctx: Context, config: Config, settings: YunworkS
     const employeeRuntime = new DigitalEmployeeRuntime({
       profileDir: resolveActiveProfileDir,
       resolveSkillById: (id) => resources.resolveLocalSkill(id),
+      resolveAvailableModels: async () => {
+        const view = await current.models.view()
+        const items = view.models.map((m) => ({
+          id: m.id,
+          provider: PI_AI_ENTRY,
+        }))
+        const defaultModelId =
+          items.find((m) => !/(embedding|tts|whisper|image|rerank)/i.test(m.id))?.id ??
+          items[0]?.id
+        return { items, ...(defaultModelId ? { defaultModelId } : {}) }
+      },
     })
     const teamRegistry = new DigitalEmployeeTeamRegistry({
       profileDir: resolveActiveProfileDir,
