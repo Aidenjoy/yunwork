@@ -345,4 +345,51 @@ describe('model fallback and in-place retry', () => {
     expect(retried.summary).toBeUndefined()
     runtime.dispose()
   })
+
+  it('uses real provider id for selectModel and maps async model-unavailable error to Chinese', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'yunwork-provider-check-'))
+    tempDirs.push(dir)
+    const runtime = new DigitalEmployeeRuntime({
+      profileDir: () => dir,
+      resolveAvailableModels: async () => ({
+        defaultModelId: 'deepseek-v4.1-flash',
+        items: [{ id: 'deepseek-v4.1-flash', label: 'deepseek-v4.1-flash', provider: 'yunwork' }],
+      }),
+    })
+    const selected: Array<{ sessionId: string; provider: string; model: string }> = []
+    runtime.setSessionController({
+      create: async () => ({ sessionId: 'sess-real-provider' }),
+      selectModel: async (req) => {
+        if (req.provider !== 'yunwork') {
+          throw new Error('Select an available model before sending a message.')
+        }
+        selected.push(req)
+        return undefined
+      },
+      prompt: async () => ({ accepted: true }),
+    })
+    const { employee } = await runtime.registry.save({
+      name: '前端工程师',
+      roleTitle: '前端',
+    } as never)
+
+    const { task } = await handleTaskTriggerRequest({ employeeId: employee.id, prompt: '你好' }, runtime)
+    expect(selected).toEqual([
+      { sessionId: 'sess-real-provider', provider: 'yunwork', model: 'deepseek-v4.1-flash' },
+    ])
+
+    await runtime.onSessionEvent(
+      { id: 'sess-real-provider' },
+      {
+        type: 'turn/end',
+        data: {
+          reason: { kind: 'error', error: { message: 'Select an available model before sending a message.' } },
+        },
+      },
+    )
+    const settled = await runtime.taskStore.get(task.id)
+    expect(settled?.status).toBe('failed')
+    expect(settled?.error).toBe('所选模型当前不可用，请切换其他可用模型后重试')
+    runtime.dispose()
+  })
 })

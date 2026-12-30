@@ -1,4 +1,10 @@
 import { randomUUID } from 'node:crypto'
+
+function normalizeModelErrorMessage(rawMessage: string): string {
+  return /select an available model/i.test(rawMessage)
+    ? '所选模型当前不可用，请切换其他可用模型后重试'
+    : rawMessage
+}
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import os from 'node:os'
 import {
@@ -862,9 +868,7 @@ export class DigitalEmployeeRuntime {
         this.activeRunsBySession.delete(sessionId)
       }
       const rawMessage = error instanceof Error ? error.message : String(error)
-      const message = /select an available model/i.test(rawMessage)
-        ? '所选模型当前不可用，请切换其他可用模型后重试'
-        : rawMessage
+      const message = normalizeModelErrorMessage(rawMessage)
       const failed = await this.taskStore.update(task.id, (cur) => ({
         ...cur,
         status: 'failed',
@@ -1004,13 +1008,14 @@ export class DigitalEmployeeRuntime {
     const kind = payload.reason?.kind
     const status: 'succeeded' | 'failed' | 'cancelled' =
       kind === 'completed' ? 'succeeded' : kind === 'aborted' ? 'cancelled' : 'failed'
-    const errorMessage =
+    const rawErrorMessage =
       status === 'failed'
         ? formatFailureMessage(payload.reason?.error) ||
           formatFailureMessage(payload.reason?.message) ||
           entry.lastError ||
           '任务执行失败'
         : undefined
+    const errorMessage = rawErrorMessage ? normalizeModelErrorMessage(rawErrorMessage) : undefined
     if (status === 'failed') {
       console.error('[yunwork-employees] task failed', {
         taskId: entry.taskId,
