@@ -75,7 +75,7 @@ import {
   importTeamBundle,
 } from './host/employees/bundles.js'
 import { YunworkConnectorManager, type PluginManagerLike, type ThreeChatServiceLike } from './host/connectors/index.ts'
-import { PI_AI_ENTRY, installYunworkModelDiscovery, type LlmDiscoveryService } from './host/models.ts'
+import { PI_AI_ENTRY, ROUTE_ID, installYunworkModelDiscovery, type LlmDiscoveryService } from './host/models.ts'
 import { YunworkSettings } from './host/settings.ts'
 import { YunworkShell, desktopSignInShell, openWithSystemBrowser } from './host/shell.ts'
 
@@ -261,12 +261,45 @@ function installYunworkAccount (ctx: Context, config: Config, settings: YunworkS
         : join(homedir(), '.dsh-yunwork', 'employees-workspace')
     }
     const resolveHostAvailableModels = async () => {
-      const view = await current.models.view()
-      const items = view.models.map((m) => ({
-        id: m.id,
-        label: m.id,
-        provider: PI_AI_ENTRY,
-      }))
+      const llm = (ctx as unknown as {
+        llm?: {
+          listProviders?: () => ReadonlyArray<{ readonly id: string; readonly name?: string }>
+          listModels?: (providerId: string) => Promise<ReadonlyArray<{ readonly id: string; readonly name?: string }>>
+        }
+      }).llm
+      const items: Array<{ id: string; label: string; provider: string }> = []
+      const seen = new Set<string>()
+      if (llm?.listProviders && llm?.listModels) {
+        const providers = [...llm.listProviders()].sort((a, b) =>
+          a.id === ROUTE_ID ? -1 : b.id === ROUTE_ID ? 1 : 0,
+        )
+        for (const p of providers) {
+          if (!p?.id) continue
+          try {
+            const models = await llm.listModels(p.id)
+            for (const m of models) {
+              if (!m?.id) continue
+              const key = `${p.id}:${m.id}`
+              if (seen.has(key)) continue
+              seen.add(key)
+              items.push({ id: m.id, label: m.name || m.id, provider: p.id })
+            }
+          } catch {
+            // Skip unavailable provider
+          }
+        }
+      }
+      if (items.length === 0) {
+        const view = await current.models.view()
+        for (const m of view.models) {
+          if (!m?.id) continue
+          items.push({
+            id: m.id,
+            label: m.id,
+            provider: ROUTE_ID,
+          })
+        }
+      }
       const defaultModelId =
         items.find((m) => !/(embedding|tts|whisper|image|rerank)/i.test(m.id))?.id ?? items[0]?.id
       return { items, ...(defaultModelId ? { defaultModelId } : {}) }
@@ -1225,7 +1258,7 @@ function installYunworkAccount (ctx: Context, config: Config, settings: YunworkS
             throw new Error('尚未配置可用模型')
           }
           const stream = streamFn({
-            provider: PI_AI_ENTRY,
+            provider: ROUTE_ID,
             model: chatModel.id,
             system: systemPrompt,
             messages: [{ role: 'user', content: [{ type: 'text', text: userPrompt }] }],
