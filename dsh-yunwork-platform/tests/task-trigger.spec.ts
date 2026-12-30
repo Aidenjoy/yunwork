@@ -392,4 +392,34 @@ describe('model fallback and in-place retry', () => {
     expect(settled?.error).toBe('所选模型当前不可用，请切换其他可用模型后重试')
     runtime.dispose()
   })
+
+  it('reads the optional llm service without declaring an inject dependency', async () => {
+    const mod = await import('../src/index.js')
+    const { readOptionalLlmService } = mod
+    // Cordis treats every key of a plugin's `inject` as a required service; `{ optional: [...] }`
+    // would make the plugin wait for a service literally named "optional" and never apply.
+    expect((mod as { inject?: unknown }).inject).toBeUndefined()
+
+    const llm = { listProviders: () => [] }
+    expect(readOptionalLlmService({ get: (name: string) => (name === 'llm' ? llm : undefined) })).toBe(llm)
+    expect(readOptionalLlmService({ get: () => undefined })).toBeUndefined()
+
+    const strictCtx = {}
+    Object.defineProperty(strictCtx, 'llm', {
+      get() {
+        throw new Error('cannot get property "llm" without inject')
+      },
+    })
+    expect(() => readOptionalLlmService(strictCtx)).not.toThrow()
+    expect(readOptionalLlmService(strictCtx)).toBeUndefined()
+
+    const strictWithGet = {
+      get(name: string) {
+        if (name === 'llm') throw new Error('cannot get property "llm" without inject')
+        return undefined
+      },
+    }
+    expect(() => readOptionalLlmService(strictWithGet)).not.toThrow()
+    expect(readOptionalLlmService(strictWithGet)).toBeUndefined()
+  })
 })

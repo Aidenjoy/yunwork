@@ -105,6 +105,23 @@ export const Config = z.object({
   writeModels: z.boolean().default(true).volatile().description('Write the account\'s models into the Profile configuration.'),
 })
 
+export type OptionalLlmService = {
+  readonly listProviders?: () => ReadonlyArray<{ readonly id: string; readonly name?: string }>
+  readonly listModels?: (providerId: string) => Promise<ReadonlyArray<{ readonly id: string; readonly name?: string }>>
+}
+
+export function readOptionalLlmService(ctx: unknown): OptionalLlmService | undefined {
+  try {
+    const record = ctx as { get?: (name: string) => unknown; llm?: unknown } | undefined
+    if (typeof record?.get === 'function') {
+      return record.get('llm') as OptionalLlmService | undefined
+    }
+    return record?.llm as OptionalLlmService | undefined
+  } catch {
+    return undefined
+  }
+}
+
 export function apply (ctx: Context, config: Config): void {
   // The plugin draws its own page; Settings builds none from this Config.
   ctx.inject(['settings'], (child) => {
@@ -261,32 +278,31 @@ function installYunworkAccount (ctx: Context, config: Config, settings: YunworkS
         : join(homedir(), '.dsh-yunwork', 'employees-workspace')
     }
     const resolveHostAvailableModels = async () => {
-      const llm = (ctx as unknown as {
-        llm?: {
-          listProviders?: () => ReadonlyArray<{ readonly id: string; readonly name?: string }>
-          listModels?: (providerId: string) => Promise<ReadonlyArray<{ readonly id: string; readonly name?: string }>>
-        }
-      }).llm
+      const llm = readOptionalLlmService(ctx)
       const items: Array<{ id: string; label: string; provider: string }> = []
       const seen = new Set<string>()
       if (llm?.listProviders && llm?.listModels) {
-        const providers = [...llm.listProviders()].sort((a, b) =>
-          a.id === ROUTE_ID ? -1 : b.id === ROUTE_ID ? 1 : 0,
-        )
-        for (const p of providers) {
-          if (!p?.id) continue
-          try {
-            const models = await llm.listModels(p.id)
-            for (const m of models) {
-              if (!m?.id) continue
-              const key = `${p.id}:${m.id}`
-              if (seen.has(key)) continue
-              seen.add(key)
-              items.push({ id: m.id, label: m.name || m.id, provider: p.id })
+        try {
+          const providers = [...llm.listProviders()].sort((a, b) =>
+            a.id === ROUTE_ID ? -1 : b.id === ROUTE_ID ? 1 : 0,
+          )
+          for (const p of providers) {
+            if (!p?.id) continue
+            try {
+              const models = await llm.listModels(p.id)
+              for (const m of models) {
+                if (!m?.id) continue
+                const key = `${p.id}:${m.id}`
+                if (seen.has(key)) continue
+                seen.add(key)
+                items.push({ id: m.id, label: m.name || m.id, provider: p.id })
+              }
+            } catch {
+              // Skip unavailable provider
             }
-          } catch {
-            // Skip unavailable provider
           }
+        } catch {
+          // Fall back to current.models.view() below
         }
       }
       if (items.length === 0) {

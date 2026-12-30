@@ -16443,14 +16443,14 @@ __metadata:
 
 "@yundashi/dsh-yunwork-platform@file:../vendor/yundashi/yundashi-dsh-yunwork-platform-0.1.0-desktop.2a01f848dfc2.tgz::locator=dsh-desktop-next%40workspace%3Adsh-desktop-next":
   version: 0.1.0
-  resolution: "@yundashi/dsh-yunwork-platform@file:../vendor/yundashi/yundashi-dsh-yunwork-platform-0.1.0-desktop.2a01f848dfc2.tgz#../vendor/yundashi/yundashi-dsh-yunwork-platform-0.1.0-desktop.2a01f848dfc2.tgz::hash=030aa0&locator=dsh-desktop-next%40workspace%3Adsh-desktop-next"
+  resolution: "@yundashi/dsh-yunwork-platform@file:../vendor/yundashi/yundashi-dsh-yunwork-platform-0.1.0-desktop.2a01f848dfc2.tgz#../vendor/yundashi/yundashi-dsh-yunwork-platform-0.1.0-desktop.2a01f848dfc2.tgz::hash=781980&locator=dsh-desktop-next%40workspace%3Adsh-desktop-next"
   peerDependencies:
     "@deepseek-ai/cordis": 4.2.0-alpha.1
     "@deepseek-ai/dsh-client-ui-primitives": 0.2.3-alpha.2
     "@deepseek-ai/dsh-credentials": 0.2.3-alpha.2
     "@deepseek-ai/schemastery": ^3.20.0-alpha.1
     react: 18.3.1
-  checksum: 10c0/c51b618534f4f042581daf5b9d64bcf7de024f78cd024b238ddc97ed98877e18b72413e38f3a74a1a212fdf5d108b9c709d3a654093c8f3a2836d876de6cb204
+  checksum: 10c0/5c2fd1b3193d40c4ac86cb83bc5c67c1a19ba444c22c8252ffa2cba9fa72791221dde4d76bdf93e664feac63cb4c95918189462a3aaa4dedf8cec008411ef6cf
   languageName: node
   linkType: hard
 
